@@ -131,6 +131,15 @@ tagged release.
 
 ### Changed
 
+- Tests use pyhf 0.8.0 and pandas 3.1.2. Documentation uses MyST 5.2 and
+  Sphinx 9.2, so building it now requires Python 3.13 or newer; the package
+  still supports Python 3.12. The cabinetry example uses its maintained
+  source with pyhf 0.8 support.
+
+- CPython 3.14 on Linux x86-64 selects the maintained Enzyme-JAX wheel with
+  nested while derivatives and bounded early-exit tapes with byte-weighted
+  cache cuts. Other targets retain their existing wheels.
+
 - Derivatives of real symmetric `eigh` and `eigvalsh` use a closed-form rule
   instead of differentiating the Jacobi iteration. A 30 by 30 matrix's value
   and gradient take about 0.5 ms instead of about 35 ms. Values do not

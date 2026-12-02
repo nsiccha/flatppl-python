@@ -1,4 +1,4 @@
-"""`flatppl.pyhf` against pyhf 0.7.6 on a two-channel, two-measurement workspace.
+"""`flatppl.pyhf` against pyhf on a two-channel, two-measurement workspace.
 
 The fixture covers every modifier type, a normsys and histosys shared name,
 staterror sorting, lumi, a shapesys bin and a staterror bin without
