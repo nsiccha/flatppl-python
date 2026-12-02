@@ -46,7 +46,7 @@ def _real(value: float) -> Real:
 
 
 def _parts(value: complex) -> ComplexParts:
-    return _real(value.real), _real(value.imag)
+    return _real(float(value.real)), _real(float(value.imag))
 
 
 def _complex(parts: ComplexParts) -> complex:
@@ -58,6 +58,12 @@ def constant(value: Any) -> Constant:
         scalar = cast("np.generic[Any]", value)
         if scalar.dtype == np.dtype("float32"):
             return {"kind": "real32", "value": _real(float(scalar.item()))}
+        # Extended-precision .item() values remain NumPy scalars. Normalize
+        # them to the host's real/complex representation instead of recursing.
+        if scalar.dtype.kind == "f":
+            return constant(float(scalar))
+        if scalar.dtype.kind == "c":
+            return constant(complex(scalar))
         return constant(scalar.item())
     if isinstance(value, bool):
         return {"kind": "bool", "value": value}
