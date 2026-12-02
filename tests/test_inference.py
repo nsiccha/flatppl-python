@@ -411,7 +411,7 @@ def test_a_pyhf_likelihood_matches_pyhf_in_model_coordinates() -> None:
     assert float(density.init["mu"]) == pytest.approx(5.0)
     assert float(density.init["gamma"][0]) == pytest.approx(5.0 + 5e-11)
 
-    # pyhf 0.7.6 is the oracle.
+    # pyhf is the oracle.
     for mu, gamma in [(1.0, 1.0), (0.4, 1.05), (2.5, 0.9)]:
         expected = model.logpdf(np.array([1.1, mu, gamma, 1.0]), data)[0]
         point = {"mu": jnp.float64(mu), "gamma": jnp.asarray([gamma])}
@@ -577,7 +577,7 @@ def test_a_likelihood_takes_converter_inits_bounds_and_fixed_components() -> Non
     lower, upper = density.bounds
     assert (float(lower["mu"]), float(upper["mu"])) == (0.0, 10.0)
     assert (float(lower["gamma"][0]), float(upper["gamma"][0])) == (1e-10, 10.0)
-    # pyhf 0.7.6 is the oracle; the fixed components keep pyhf's init values.
+    # pyhf is the oracle; the fixed components keep pyhf's init values.
     for mu, gamma in [(1.0, 1.0), (0.4, 1.05), (2.5, 0.9)]:
         expected = model.logpdf(np.array([1.1, mu, gamma, 1.0]), data)[0]
         point = {"mu": jnp.float64(mu), "gamma": jnp.asarray([gamma])}

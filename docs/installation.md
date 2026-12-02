@@ -12,7 +12,7 @@
 | macOS | Apple silicon, macOS 14 or newer |
 
 The package pins JAX and Enzyme together. Enzyme wheels come from the
-[FlatPPL fork](https://github.com/BJMCox/Enzyme-JAX/releases/tag/flatppl-alpha.23)
+[maintained FlatPPL fork](https://github.com/nsiccha/Enzyme-JAX/releases)
 and include shared forward work for values and gradients, stable real
 reciprocal-square-root derivatives, batching rules, and sharding support.
 Alpha 5 adds exact product-reduction derivatives at zero factors and
@@ -34,6 +34,10 @@ operands and multidimensional contractions.
 Alpha 20 removes redundant masking from CPU solves while retaining pivot validity
 checks and the caller's guarded result.
 These are alpha builds. Intel macOS and Windows are not packaged.
+All supported targets include the adaptive-while, Boolean comparison and
+symmetric eigendecomposition fixes. The CPython 3.14 Linux x86-64 wheel also
+includes Enzyme dialect support, batched reverse derivatives, nested while
+derivatives and bounded early-exit tapes with byte-weighted cache cuts.
 Package metadata selects the Enzyme wheel by Python version and platform, with
 a pinned URL and SHA-256 hash. No separate constraints file is needed.
 

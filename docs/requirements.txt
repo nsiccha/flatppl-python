@@ -1,6 +1,6 @@
-sphinx==9.2.0 ; python_version >= "3.13"
-sphinx==9.1.1 ; python_version < "3.13"
-myst-parser==5.1.0
+# Current Sphinx requires Python 3.13 or newer for documentation builds.
+sphinx==9.2.0
+myst-parser==5.2.0
 furo==2025.12.19
 sphinx-gallery>=0.22
 # The example gallery runs the BlackJAX examples, at the version the tests use.
@@ -26,9 +26,9 @@ nutpie>=0.16.9 ; python_version < "3.15"
 # Writing hist objects to ROOT files and to_hist() on reading.
 uproot>=5
 hist>=2
-# The tutorial inputs the cabinetry page fetches are written for cabinetry 0.6.
-cabinetry>=0.6
+# The maintained source supports pyhf 0.8; the 0.6 release still requires 0.7.
+cabinetry @ git+https://github.com/scikit-hep/cabinetry.git@22a85f7e14759f13126016e05e118c14895fe664
 # jax.export serialization.
 flatbuffers
 # The Belle II workload compares with pyhf's 64-bit backend and fits.
-pyhf>=0.7
+pyhf>=0.8

@@ -13,7 +13,7 @@ Build and install the wheel using the [source instructions](installation.md#buil
 Then install the test tools and run the public tests:
 
 ```sh
-python -m pip install "pytest>=8" "blackjax==1.7.1" "pandas==3.1.0" "polars>=2" "pyhf==0.7.6" "networkx>=3"
+python -m pip install -r requirements.txt "flatppl[test]"
 python -m pytest tests -q
 ```
 
@@ -40,6 +40,8 @@ untyped imports as `Any`.
 
 ## Build the documentation
 
+Documentation builds require Python 3.13 or newer, as required by Sphinx 9.2.
+The package and its runtime tests still support Python 3.12.
 The API reference comes from the installed package's docstrings, and the
 example gallery runs each script in `examples/`. Install the wheel first, as in
 [build from source](installation.md#build-from-source). The corpus example
@@ -81,7 +83,7 @@ also execute the Normal and regression sampling scripts.
 
 CI builds the HTML with the executed gallery from the Linux x86-64 Python 3.14
 wheel that the same run built. It executes the documentation examples against
-the Linux x86-64 wheels for Python 3.12–3.15. The package's full runtime tests
+the Linux x86-64 wheels for Python 3.13–3.15. The package's full runtime tests
 run on Python 3.12–3.15 for both wheel targets.
 After all checks pass on `main`, CI publishes the rendered site to
 [GitHub Pages](https://flatppl.org/flatppl-python/).
