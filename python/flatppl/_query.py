@@ -178,7 +178,8 @@ def build(
     registered = context._register_query_model(module)  # pyright: ignore[reportPrivateUsage]
     load = ", ".join([f'"{registered}"', *substitutions])
     lines.append(f"_model = load_module({load})")
-    aliases = sorted(used - set(externals), key=list(bindings).index)
+    aliased = used - set(externals)
+    aliases = [name for name in bindings if name in aliased]
     lines += [f"{name} = _model.{name}" for name in aliases]
     declared = [_INPUT[layout]] if parameters else []
     declared += externals

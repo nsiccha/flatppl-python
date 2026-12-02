@@ -97,4 +97,5 @@ def closure(
             if name not in seen:
                 seen.add(name)
                 pending.append(name)
-    return tuple(name for name in bindings if name in seen - origin)
+    reached = seen - origin
+    return tuple(name for name in bindings if name in reached)
