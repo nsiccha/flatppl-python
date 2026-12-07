@@ -299,15 +299,18 @@ also covers Dirichlet families. Component counts and cell shapes remain static.
 
 ## Compilation caches
 
-A module caches its exports, so compiling it again with the same options skips
-the Rust compiler. The jitted programs live in one cache for the whole process,
-keyed by StableHLO text, batch axes, shared summary count, `autodiff` and
+A module reuses its compiled callable when the options and prepared data match.
+This also applies to the canonical coordinate maps from `compile_transformed()`.
+Repeated `jax.jit(query.compile())` calls can therefore share one executable.
+
+The jitted programs live in one cache for the whole process,
+keyed by StableHLO text, lowering target, batch axes, shared summary count, `autodiff` and
 `optimize_forward`. A second
 `compile()` of the same query, even from a new module, reuses the compiled XLA
 program. The cache holds up to 256 programs, one per unbatched query and one per
-batch shape, and drops the least recently used first. A cached program keeps
-the module that built it alive. Queries that `Module.query` builds again over
-the same model produce the same text and share one program.
+batch shape, and drops the least recently used first. A cached program retains
+its native module for batch compilation. Queries that `Module.query` builds
+again over the same model produce the same text and share one program.
 
 JAX's persistent compilation cache also works for these programs. Set it up
 before the first compilation:
@@ -404,6 +407,34 @@ partition the imported program. Direct Explicit-axis propagation is unsupported.
 `pmap` remains compatible. JAX recommends
 [`shard_map`](https://docs.jax.dev/en/latest/_autosummary/jax.pmap.html)
 for new code. Qualification covers four logical CPU devices and two A100 GPUs.
+
+## Run independent chains on one GPU
+
+Batch the whole chain, including warmup, so one GPU evaluates several
+trajectories per launch. Give each chain its own key, initial position and
+adaptation. For a checked target, apply `checkify` to one chain before `vmap`.
+This order supports the dynamic loops in BlackJAX NUTS.
+
+```python
+import jax
+from jax.experimental import checkify
+
+# starts holds four positions, stacked along the leading axis.
+keys = jax.random.split(jax.random.key(42), 4)
+run = jax.jit(jax.vmap(checkify.checkify(run_chain)))
+errors, draws = run(keys, starts)
+errors.throw()
+```
+
+Each output array has a leading chain axis.
+The [four-chain example](examples/blackjax_nuts_vi.rst)
+defines `run_chain`. For targets without runtime checks, use `jax.jit(jax.vmap(run_chain))`.
+
+On a GH200, four float64 chains took 31.9 ms for a Gaussian process and
+24.8 ms for a 32,768-observation mixture. Four concurrent single-chain calls
+took 112.8 and 93.5 ms respectively. These warmed timings cover 16 NUTS
+transitions per chain with matching integration counts. On four Grace CPU
+cores, concurrent single-chain calls were faster for both models.
 
 ## Keep dynamic GPU loops on the device
 

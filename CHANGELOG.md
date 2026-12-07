@@ -165,6 +165,29 @@ tagged release.
   They functionalize the checks with `checkify` and raise a failed check
   after the call, instead of failing to stage.
 
+- CPU queries use native convolution for bounded real windows and reuse fixed
+  observed counts in float64 negative binomial scores.
+
+- GPU queries compiled for autodiff use blocked matrix products for gradients
+  of weighted renewal scans with 65–128 steps. `autodiff=False` uses the dense
+  forward calculation.
+
+- GPU derivatives of queries with loops can compute scalar reductions before
+  packing their results alongside vector gradients.
+
+- GPU queries skip later scan segments once the state has converged. The JAX
+  guide shows how to batch independent chains on one GPU.
+- Both negative binomial parameterizations use their exact log probability
+  at zero counts. This preserves the shape derivative and speeds up GPU
+  gradients for vectors of counts.
+
+- Unconstrained log densities return `-inf` with a zero gradient when a chart
+  overflows or rounds outside its declared support. Finite coordinates that
+  round to a simplex boundary retain their log-Jacobian and its gradient.
+
+- Repeated query compilation reuses JAX callables and canonical coordinate maps.
+  Query calls skip redundant conversions for JAX arrays with the required dtype.
+
 - Matrix likelihoods pair each observation with its parameter when a
   higher-order function computes that parameter.
 

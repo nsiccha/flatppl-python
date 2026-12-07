@@ -5,8 +5,35 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.experimental import checkify
 
 from flatppl import flatppl
+
+
+def test_unrepresentable_chart_images_reject_proposals_and_preserve_model_errors() -> (
+    None
+):
+    query = flatppl("""
+        s = standard_module("special-functions", "0.1")
+        x = elementof(posreals)
+        inputs = x
+        outputs = log(s.gammaincc(1.0, x - 2.0))
+    """)
+    with jax.enable_x64(True):
+        chart = query.compile_transformed(logdensity=True, dtype="float64")
+        evaluate = jax.value_and_grad(chart.unconstrained)
+        batched = jax.jit(checkify.checkify(jax.vmap(evaluate)))
+        error, (values, gradients) = batched(jnp.asarray([-1000.0, 1.0, 1000.0]))
+        error.throw()
+        # Q(1, x - 2) = exp(2 - x). The forward log-Jacobian is the free coordinate.
+        np.testing.assert_allclose(values, [-np.inf, 3.0 - np.e, -np.inf])
+        np.testing.assert_allclose(gradients, [0.0, 1.0 - np.e, 0.0])
+        error, _ = jax.jit(checkify.checkify(evaluate))(jnp.asarray(0.0))
+        with pytest.raises(checkify.JaxRuntimeError, match="declared domain"):
+            error.throw()
+        error, _ = jax.jit(checkify.checkify(chart.constrained))(jnp.asarray(1.0))
+        with pytest.raises(checkify.JaxRuntimeError, match="declared domain"):
+            error.throw()
 
 
 def ordered(u: jax.Array) -> jax.Array:
@@ -202,6 +229,27 @@ def test_interval_tails_have_finite_density_gradients_without_clipping() -> None
     np.testing.assert_allclose(gradients, [1.0, -1.0])
     np.testing.assert_array_equal(target.unconstrain(0.0), -jnp.inf)
     np.testing.assert_array_equal(target.unconstrain(1.0), jnp.inf)
+
+
+@pytest.mark.parametrize(("dtype", "tail"), [("float32", 120.0), ("float64", 800.0)])
+def test_rounded_simplex_weights_keep_finite_density_gradients(
+    dtype: str, tail: float
+) -> None:
+    with jax.enable_x64(dtype == "float64"):
+        target = flatppl("""
+            p = elementof(stdsimplex(2))
+            inputs = p
+            outputs = 0.0
+        """).compile_transformed(logdensity=True, dtype=dtype)
+        coordinates = jnp.array([[-tail], [tail]], dtype=dtype)
+        values, gradients = jax.vmap(jax.value_and_grad(target.unconstrained))(
+            coordinates
+        )
+        np.testing.assert_array_equal(
+            jax.vmap(target.constrain)(coordinates), [[0, 1], [1, 0]]
+        )
+        np.testing.assert_allclose(values, -tail)
+        np.testing.assert_allclose(gradients, [[1.0], [-1.0]])
 
 
 def test_simplex_inverse_keeps_small_positive_tails() -> None:

@@ -286,13 +286,14 @@ def test_mixture_sampling_checks_its_weights(lanes: str):
 def test_parameters_outside_their_sets_give_nan_by_default():
     # Spec §08 declares sigma = elementof(posreals). By default a call outside the
     # set returns NaN in the graph, so plain jax.jit needs no checkify.
-    function = flatppl("""
+    query = flatppl("""
         mu = external(reals)
         sigma = external(reals)
         x = external(reals)
         inputs = (mu, sigma, x)
         outputs = logdensityof(Normal(mu, sigma), x)
-    """).compile()
+    """)
+    function = query.compile()
     assert function.schema["runtime_status"]["codes"] == (9,)
     value_and_grad = jax.jit(jax.value_and_grad(function, argnums=(0, 1)))
     value, (d_mu, d_sigma) = value_and_grad(
@@ -315,6 +316,13 @@ def test_parameters_outside_their_sets_give_nan_by_default():
         jnp.float32(0.3), jnp.array([1.2, -1.0], jnp.float32), jnp.float32(0.7)
     )
     assert np.isfinite(values[0]) and np.isnan(values[1])
+    strict = jax.jit(checkify.checkify(query.compile(checks="raise")))
+    error, _ = strict(jnp.float32(0.3), jnp.float32(-1.0), jnp.float32(0.7))
+    with pytest.raises(
+        checkify.JaxRuntimeError, match="outside its declared value set"
+    ):
+        error.throw()
+    assert np.isnan(query.compile()(0.3, -1.0, 0.7))
 
 
 def test_other_checks_still_raise_by_default():

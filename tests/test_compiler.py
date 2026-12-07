@@ -11,6 +11,43 @@ import pytest
 from flatppl import CompilationError, flatppl
 
 
+def test_mixed_width_gradient_respects_lowering_target() -> None:
+    inputs = """
+        a = elementof(reals)
+        x = elementof(cartpow(reals, 40))
+        inputs = (a, x)
+    """
+    model = flatppl(
+        inputs
+        + """
+        step(state, v) = tanh(state) + v
+        outputs = sum(scan(step, a, x))
+    """
+    )
+    a = jnp.float32(0.5)
+    x = jnp.linspace(-0.2, 0.2, 40, dtype=jnp.float32)
+
+    def reference(a: jax.Array, x: jax.Array) -> jax.Array:
+        def step(state: jax.Array, v: jax.Array) -> tuple[jax.Array, jax.Array]:
+            value = jnp.tanh(state) + v
+            return value, value
+
+        return jnp.sum(jax.lax.scan(step, a, x)[1])
+
+    expected = jax.grad(reference, argnums=(0, 1))(a, x)
+    for target in ("gpu", "cpu"):
+        function = model.compile(target=target)
+        gradient = jax.jit(jax.grad(function, argnums=(0, 1)))
+        assert ("stablehlo.optimization_barrier" in gradient.lower(a, x).as_text()) == (
+            target == "gpu"
+        )
+        for actual, wanted in zip(gradient(a, x), expected, strict=True):
+            np.testing.assert_allclose(actual, wanted, rtol=2e-5)
+    straight = flatppl(inputs + "outputs = a * sum(x .* x)").compile(target="gpu")
+    lowered = jax.jit(jax.grad(straight, argnums=(0, 1))).lower(a, x)
+    assert "stablehlo.optimization_barrier" not in lowered.as_text()
+
+
 def test_matrix_exponential_zero_and_noncommuting_derivatives() -> None:
     from jax.experimental import checkify
 
