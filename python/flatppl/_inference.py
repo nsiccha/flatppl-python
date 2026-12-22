@@ -490,7 +490,7 @@ def build(
     fn = transformed.unconstrained if unconstrained else transformed.constrained
     init = free if unconstrained else point
     shapes = _model_shapes(schema, name if schema["kind"] == "tensor" else "")
-    checked = fn._reports_checks()  # pyright: ignore[reportPrivateUsage]
+    checked = fn._check_index is not None  # pyright: ignore[reportPrivateUsage]
 
     def negated(position: Any) -> jax.Array:
         return -fn(position)
