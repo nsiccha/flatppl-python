@@ -14,9 +14,8 @@ the gradient accurate there; a Lotka-Volterra equilibrium has a closed-form
 gradient that checks it.
 """
 
-import platform
-import sys
 from collections.abc import Iterator
+from importlib.metadata import version
 
 import jax
 import jax.numpy as jnp
@@ -25,15 +24,11 @@ import pytest
 
 from flatppl import flatppl
 
-# Every enzyme-ad wheel pyproject.toml declares reverses adaptive loops. Only the
-# CPython 3.14 Linux x86_64 wheel loads Enzyme's MLIR dialect, which
-# ode_sensitivity_control=True needs; the others refuse such a program.
+# Every enzyme-ad wheel pyproject.toml declares reverses adaptive loops.
+# ode_sensitivity_control=True also needs Enzyme's MLIR dialect; a wheel that
+# loads it says so in its version, and the others refuse such a program.
 needs_enzyme_dialect = pytest.mark.skipif(
-    not (
-        sys.version_info[:2] == (3, 14)
-        and sys.platform == "linux"
-        and platform.machine() == "x86_64"
-    ),
+    "enzymedialect" not in version("enzyme-ad"),
     reason="this target's declared enzyme-ad wheel does not load Enzyme's dialect",
 )
 
