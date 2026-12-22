@@ -46,7 +46,7 @@ def _real(value: float) -> Real:
 
 
 def _parts(value: complex) -> ComplexParts:
-    return _real(float(value.real)), _real(float(value.imag))
+    return _real(value.real), _real(value.imag)
 
 
 def _complex(parts: ComplexParts) -> complex:
@@ -105,7 +105,7 @@ def constant(value: Any) -> Constant:
         packed = {
             "shape": list(array.shape),
             "dtype": "complex",
-            "data": [_parts(item) for item in flat.tolist()],
+            "data": [_parts(item) for item in flat.astype(complex).tolist()],
         }
     else:
         data: list[Real] = [_real(item) for item in flat.astype(float).tolist()]
