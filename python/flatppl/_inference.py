@@ -73,39 +73,35 @@ def _elements(
     if kind == "complexes":
         return [-math.inf, -math.inf], [math.inf, math.inf]
     if kind == "corrcholesky":
-        lower, upper = _cholesky_hull(domain["n"])
+        return _elements(_cholesky_hull(domain["n"]), split_complex=split_complex)
+    count = 1
+    if kind in ("ordered", "zerosum", "stdsimplex"):
+        count = domain["n"]
+        limits = (0.0, 1.0) if kind == "stdsimplex" else (-math.inf, math.inf)
     else:
-        count = 1
-        if kind in ("ordered", "zerosum", "stdsimplex"):
-            count = domain["n"]
-            limits = (0.0, 1.0) if kind == "stdsimplex" else (-math.inf, math.inf)
-        else:
-            limits = _limits(domain)
-            if limits is None:
-                raise ValueError(f"no element bounds for the set {kind!r}")
-        lower, upper = [limits[0]] * count, [limits[1]] * count
+        limits = _limits(domain)
+        if limits is None:
+            raise ValueError(f"no element bounds for the set {kind!r}")
+    lower, upper = limits
     if split_complex:
         # In a positional product, a real slot embeds with imaginary part zero.
-        return _interleave_zero(lower), _interleave_zero(upper)
-    return lower, upper
+        return [lower, 0.0] * count, [upper, 0.0] * count
+    return [lower] * count, [upper] * count
 
 
-def _cholesky_hull(n: int) -> tuple[list[float], list[float]]:
-    """Row-major element bounds of the n x n Cholesky factors of correlations.
+def _cholesky_hull(n: int) -> Mapping[str, Any]:
+    """The row-major box around the n x n Cholesky factors of correlations.
 
     Unit-norm rows keep the entries below the diagonal in [-1, 1] and the
     positive diagonal in (0, 1]. The first row is exactly ``[1, 0, ...]`` and
     the entries above the diagonal are zero.
     """
-    lower = [-1.0 if j < i else 0.0 for i in range(n) for j in range(n)]
-    upper = [1.0 if j <= i else 0.0 for i in range(n) for j in range(n)]
-    if n:
-        lower[0] = 1.0
-    return lower, upper
 
+    def entry(i: int, j: int) -> Mapping[str, Any]:
+        lo = -1.0 if j < i else float(i == j == 0)
+        return {"set": "interval", "lo": lo, "hi": float(j <= i)}
 
-def _interleave_zero(values: list[float]) -> list[float]:
-    return [part for value in values for part in (value, 0.0)]
+    return {"set": "cartprod", "of": [entry(i, j) for i in range(n) for j in range(n)]}
 
 
 def _field_domains(domain: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
