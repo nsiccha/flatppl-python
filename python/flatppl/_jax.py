@@ -470,7 +470,8 @@ class CompiledFunction:
     _input_count: int = field(repr=False)
     _requires_x64: bool = field(repr=False)
     _gradient: bool = field(repr=False)
-    _checks: str = field(repr=False)
+    _nan_index: int | None = field(repr=False)
+    _check_index: int | None = field(repr=False)
     _summaries: tuple[jax.Array, ...] = field(repr=False)
 
     def __init__(
@@ -510,6 +511,16 @@ class CompiledFunction:
         call = _compiled_call(
             exported, export_batch, autodiff, optimize_forward, len(summaries)
         )
+        # Which results carry the device status that turns a call's values NaN,
+        # and the one that reports through checkify.
+        nan_index = check_index = None
+        if status := exported.get("runtime_status"):
+            codes = set(status.get("codes", range(1, 10)))
+            if checks == "nan" and PARAMETER_OUTSIDE_SET in codes:
+                nan_index = status["index"]
+                codes.remove(PARAMETER_OUTSIDE_SET)
+            if codes:
+                check_index = status["index"]
 
         object.__setattr__(self, "stablehlo", source)
         object.__setattr__(
@@ -522,7 +533,8 @@ class CompiledFunction:
         object.__setattr__(self, "_input_count", len(inputs))
         object.__setattr__(self, "_requires_x64", requires_x64)
         object.__setattr__(self, "_gradient", gradient)
-        object.__setattr__(self, "_checks", checks)
+        object.__setattr__(self, "_nan_index", nan_index)
+        object.__setattr__(self, "_check_index", check_index)
         object.__setattr__(self, "_summaries", summaries)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -573,37 +585,21 @@ class CompiledFunction:
         jacobian, outputs = jax.jacrev(evaluate, has_aux=True)(values[first])  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
         return outputs, jacobian
 
-    def _reports_checks(self) -> bool:
-        """Whether a call reports runtime checks through ``checkify.check``."""
-        status = self.schema.get("runtime_status")
-        if not status:
-            return False
-        codes = set(status.get("codes", range(1, 10)))
-        if self._checks == "nan":
-            codes.discard(PARAMETER_OUTSIDE_SET)
-        return bool(codes)
-
     def _evaluate(self, values: Mapping[str, Any]) -> Any:
         leaves: list[jax.Array | None] = [None] * self._input_count
         for item in self.schema["inputs"]:
             _pack(item["value"], values[item["name"]], leaves, item["name"])
         result = self._call(*leaves, *self._summaries)
-        if status := self.schema.get("runtime_status"):
-            index = int(status["index"])
-            error = _status_for_check(result[index])
-            codes = set(status.get("codes", range(1, 10)))
-            if self._checks == "nan" and PARAMETER_OUTSIDE_SET in codes:
-                # A parameter outside its value set makes the call's results NaN,
-                # which an MCMC sampler rejects as a proposal.
-                invalid = result[index] == PARAMETER_OUTSIDE_SET
-                result = tuple(
-                    leaf if i == index else _nan_where(invalid, leaf)
-                    for i, leaf in enumerate(result)
-                )
-                error = jnp.where(error == PARAMETER_OUTSIDE_SET, 0, error)
-                codes.discard(PARAMETER_OUTSIDE_SET)
-            if codes:
-                _check_status(error)
+        if (index := self._nan_index) is not None:
+            # A parameter outside its value set makes the call's results NaN,
+            # which an MCMC sampler rejects as a proposal.
+            invalid = result[index] == PARAMETER_OUTSIDE_SET
+            result = tuple(
+                jnp.where(invalid, 0, leaf) if i == index else _nan_where(invalid, leaf)
+                for i, leaf in enumerate(result)
+            )
+        if self._check_index is not None:
+            _check_status(_status_for_check(result[self._check_index]))
         return _unpack(self.schema["output"], result)
 
     def stats(self) -> Mapping[str, int]:
