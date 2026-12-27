@@ -151,7 +151,9 @@ tagged release.
 
 - CPython 3.14 on Linux x86-64 selects the maintained Enzyme-JAX wheel with
   nested while derivatives and bounded early-exit tapes with byte-weighted
-  cache cuts. Other targets retain their existing wheels.
+  cache cuts. Its updated differentiation rules preserve the selected branch
+  at equality for strict floating-point comparisons. Other targets retain
+  their existing wheels.
 
 - Derivatives of real symmetric `eigh` and `eigvalsh` use a closed-form rule
   instead of differentiating the Jacobi iteration. A 30 by 30 matrix's value
