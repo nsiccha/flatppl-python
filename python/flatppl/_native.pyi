@@ -78,6 +78,12 @@ class Context:
     def prepare_likelihood(
         self, module: Module, data_inputs: Sequence[str], *, pack_summaries: bool = True
     ) -> tuple[Module, Module, list[str]]: ...
+    def inspection_projection(
+        self, module: Module, output: str, domain: str, fields: list[tuple[str, str]]
+    ) -> Module: ...
+    def prepare_inspection(
+        self, module: Module
+    ) -> tuple[Module, list[tuple[str, str]]]: ...
     def prepare_incremental_score(
         self, module: Module, data_inputs: Sequence[str]
     ) -> IncrementalPlan: ...
@@ -164,4 +170,5 @@ class Module:
         sufficient_statistics: bool = True,
         prepare_fixed_data: bool = False,
         ode_sensitivity_control: bool = False,
+        derivatives: Sequence[tuple[str, Sequence[str]]] | None = None,
     ) -> str: ...

@@ -81,11 +81,12 @@ check the displayed results. The doctest builder also runs the examples in the
 API docstrings. The tutorials come from `examples/*.py`, and the package tests
 also execute the Normal and regression sampling scripts.
 
-CI builds the HTML with the executed gallery from the Linux x86-64 Python 3.14
-wheel that the same run built. It executes the documentation examples against
-the Linux x86-64 wheels for Python 3.13–3.15. The package's full runtime tests
-run on Python 3.12–3.15 for both wheel targets.
-After all checks pass on `main`, CI publishes the rendered site to
-[GitHub Pages](https://flatppl.org/flatppl-python/).
-Pull requests build the site and upload a preview artifact without deploying.
-To redeploy, run the **Python wheels** workflow manually on `main`.
+The **Python documentation** workflow builds a Linux x86-64 Python 3.14 wheel,
+runs the gallery, and builds the HTML. Pull requests upload a preview.
+Successful builds on `main` publish to [GitHub Pages](https://flatppl.org/flatppl-python/).
+Run this workflow manually on `main` to redeploy.
+
+The **Python wheels** workflow runs the runtime tests on both platforms for
+Python 3.12–3.15 and the documentation examples on Linux for Python 3.13–3.15.
+Changes confined to the documentation workflow, including theme updates, skip
+this matrix.

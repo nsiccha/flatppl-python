@@ -18,6 +18,7 @@ dependencies = [
     "jaxlib==0.12.0.1",
     "numpy>=2",
     "pyarrow>=25",
+    "safetensors>=0.5",
     # Unsupported targets must still require the fork.
     'enzyme-ad==0.0.15+flatppl.23 ; (sys_platform != "darwin" or platform_machine != "arm64") and (sys_platform != "linux" or (platform_machine != "x86_64" and platform_machine != "aarch64"))',
     # The wheels below also reverse while loops with data-dependent trip counts,

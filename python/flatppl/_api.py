@@ -6,7 +6,7 @@ import json
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType, NotImplementedType
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from ._analysis import ModelAnalysis, PosteriorUpdate
     from ._graph import Graph
     from ._incremental import IncrementalScore
-    from ._jax import Batch, CompiledFunction
+    from ._jax import Batch, CompiledFunction, Derivatives
     from ._schema import BindingInfo, Export, MathRow
     from ._transforms import (
         NormalCoordinatesFunction,
@@ -122,9 +122,11 @@ def native_call[**P, T](
         raise CompilationError(json.loads(str(error))) from None
 
 
+_AD = bool | Literal["source"]
 type _ExportKey = tuple[
     str,
-    bool,
+    _AD,
+    Derivatives,
     tuple[float, float, int] | None,
     str,
     Batch | None,
@@ -1027,7 +1029,7 @@ class Module:
         self,
         *,
         dtype: DTypeLike = "float32",
-        autodiff: bool = True,
+        autodiff: _AD = True,
         integration: Integration | None = None,
         optimize_forward: bool = False,
         target: Literal["cpu", "gpu"] | None = None,
@@ -1045,9 +1047,10 @@ class Module:
             dtype: ``"float32"`` or ``"float64"``, or an equal JAX dtype.
                 Float64 needs ``jax.config.update("jax_enable_x64", True)``
                 before this call.
-            autodiff: Emit a program that Enzyme can differentiate. ``False``
-                selects generic emission for value-only queries such as
-                sampling, and JAX differentiation then raises ``TypeError``.
+            autodiff: Use ``"source"`` for Rust source differentiation. Rust
+                emits a joint value and gradient for scalar scores and
+                Jacobian products for structured outputs.
+                ``True`` uses Enzyme. ``False`` disables differentiation.
             integration: Allow numerical scalar marginals and normalizers with
                 these settings. The default requires an exact lowering.
             optimize_forward: Apply extra Enzyme passes to forward calls of
@@ -1123,10 +1126,17 @@ class Module:
         native = self._native
         exports = self._exports
 
-        def export(prepare: bool, batch: Batch | None = None) -> Export:
+        use_source = autodiff == "source"
+        if use_source and optimize_forward:
+            raise ValueError("optimize_forward requires the Enzyme backend")
+
+        def export(
+            prepare: bool, batch: Batch | None = None, derivatives: Derivatives = ()
+        ) -> Export:
             key = (
                 dtype_name,
                 autodiff,
+                derivatives,
                 settings,
                 target_name,
                 batch,
@@ -1135,11 +1145,16 @@ class Module:
                 ode_sensitivity_control,
             )
             if key not in exports:
+                emit = (
+                    partial(native.export, derivatives=derivatives)
+                    if use_source
+                    else native.export
+                )
                 result: Export = json.loads(
                     native_call(
-                        native.export,
+                        emit,
                         dtype_name,
-                        autodiff,
+                        autodiff is True,
                         settings,
                         batch,
                         target_name,
@@ -1184,11 +1199,15 @@ class Module:
         ) -> Export:
             return export(prepare, (shape, axes))
 
+        def export_derivative(steps: Derivatives, batch: Batch | None) -> Export:
+            return export(prepare, batch, steps)
+
         function = CompiledFunction(
             exported,
             target=target_name,
             summaries=summaries,
-            autodiff=autodiff,
+            autodiff=autodiff is True,
+            export_derivative=export_derivative if use_source else None,
             export_batch=export_batch,
             optimize_forward=optimize_forward,
             gradient=self._gradient,
@@ -1247,7 +1266,7 @@ class Module:
         *,
         logdensity: bool = False,
         dtype: jax.typing.DTypeLike = "float32",
-        autodiff: bool = True,
+        autodiff: _AD = True,
         integration: Integration | None = None,
         optimize_forward: bool = False,
         target: Literal["cpu", "gpu"] | None = None,
@@ -1266,7 +1285,7 @@ class Module:
         *,
         logdensity: bool = False,
         dtype: jax.typing.DTypeLike = "float32",
-        autodiff: bool = True,
+        autodiff: _AD = True,
         integration: Integration | None = None,
         optimize_forward: bool = False,
         target: Literal["cpu", "gpu"] | None = None,
@@ -1285,7 +1304,7 @@ class Module:
         *,
         logdensity: bool = False,
         dtype: jax.typing.DTypeLike = "float32",
-        autodiff: bool = True,
+        autodiff: _AD = True,
         integration: Integration | None = None,
         optimize_forward: bool = False,
         target: Literal["cpu", "gpu"] | None = None,
@@ -1303,7 +1322,7 @@ class Module:
         *,
         logdensity: bool = False,
         dtype: DTypeLike = "float32",
-        autodiff: bool = True,
+        autodiff: _AD = True,
         integration: Integration | None = None,
         optimize_forward: bool = False,
         target: Literal["cpu", "gpu"] | None = None,
@@ -1488,7 +1507,7 @@ class Module:
         integration: Integration | None,
         optimize_forward: bool,
         target: Literal["cpu", "gpu"] | None,
-        autodiff: bool = True,
+        autodiff: _AD = True,
         checks: Literal["nan", "raise"] = "nan",
         sufficient_statistics: bool = True,
         prepare_fixed_data: bool = True,

@@ -1,3 +1,5 @@
+from typing import Literal
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -30,12 +32,15 @@ def test_complex_query_values_use_the_selected_precision(dtype: str) -> None:
         np.testing.assert_allclose(gradient, 2 * jnp.conj(points), rtol=1e-6)
 
 
-def test_complex_adjoint_dot_has_the_cartesian_gradient() -> None:
+@pytest.mark.parametrize("autodiff", [True, "source"])
+def test_complex_adjoint_dot_has_the_cartesian_gradient(
+    autodiff: Literal[True, "source"],
+) -> None:
     score = flatppl("""
         z = elementof(cartpow(complexes, 2))
         inputs = z
         outputs = real(adjoint(z) * z)
-    """).compile()
+    """).compile(autodiff=autodiff)
     z = jnp.array([1 + 2j, 3 - 1j], dtype=jnp.complex64)
     value, gradient = jax.jit(jax.value_and_grad(score))(z)
     np.testing.assert_allclose(value, 15, rtol=1e-6)

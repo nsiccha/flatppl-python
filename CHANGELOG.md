@@ -7,9 +7,22 @@ tagged release.
 
 ### Added
 
-- Compiled queries prepare eligible fixed-data likelihood summaries once and
-  reuse them for scores, gradients and batches. `prepare_fixed_data=False`
-  keeps reductions in the score.
+- `Module.compile(autodiff="source")` and `Module.compile_transformed(autodiff="source")`
+  use the Rust compiler to differentiate queries. JAX can request a joint score
+  and gradient, a Jacobian-vector product or a vector-Jacobian product.
+  Enzyme remains the default.
+
+- Portable runs store shaped draws in compressed SafeTensors blocks.
+  `flatppl.runs.load_trace` reads a single component by its FlatPPL indices.
+  `flatppl.runs.load` also reads earlier Arrow runs.
+
+- FlatPPL queries can differentiate Bessel functions with respect to the order
+  and the regularized incomplete beta function with respect to either shape.
+  The compiler preserves real and imaginary parts through broadcasts and sums.
+
+- Compiled queries prepare eligible fixed-data likelihood summaries and
+  explicit fixed QR projections once. Scores, gradients and batches reuse
+  the results. `prepare_fixed_data=False` keeps these operations in the score.
 
 - Reverse-mode gradients, such as `LogDensity.grad`, work through `odesolve` on
   every supported target: CPython 3.12 to 3.15 on Linux x86_64, Linux ARM64 and
@@ -164,6 +177,12 @@ tagged release.
   for queries with runtime checks, such as linear solves or index ranges.
   They functionalize the checks with `checkify` and raise a failed check
   after the call, instead of failing to stage.
+
+- FlatPPL calls now require the diagonal offset, triangular solve flags,
+  singular value tolerances, extrapolation mode and spline order where
+  applicable. Use `diag(A, 0)` for the main diagonal and
+  `solve_triangular(A, b, true, false)` for a lower triangular solve using the
+  diagonal stored in `A`.
 
 - CPU queries use native convolution for bounded real windows and reuse fixed
   observed counts in float64 negative binomial scores.

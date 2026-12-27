@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 import blackjax
 import jax
@@ -338,10 +338,11 @@ def test_scan_map_matches_independent_recurrences() -> None:
     np.testing.assert_allclose(found, expected, rtol=2e-6, atol=2e-6)
 
 
+@pytest.mark.parametrize("autodiff", [True, "source"])
 @pytest.mark.parametrize("length", [1, 7])
 @pytest.mark.parametrize("batches", [0, 2])
 def test_nested_record_scans_keep_time_separate_from_batch_axes(
-    length: int, batches: int
+    length: int, batches: int, autodiff: Literal[True, "source"]
 ) -> None:
     function = (
         flatppl("""
@@ -354,7 +355,7 @@ def test_nested_record_scans_keep_time_separate_from_batch_axes(
         outputs = sum(states.total) + sum(states.square)
     """)
         .set(n=length)
-        .compile()
+        .compile(autodiff=autodiff)
     )
 
     def oracle(alpha: jax.Array, xs: jax.Array) -> jax.Array:

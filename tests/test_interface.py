@@ -523,3 +523,256 @@ def test_array_axis_order_matches_explicit_matrices() -> None:
     np.testing.assert_array_equal(evaluate(data.tolist())[0], rows)
     with pytest.raises(TypeError):
         evaluate([jnp.asarray(1 + 2j)] * 6)
+
+
+def test_source_score_uses_only_active_inputs_and_shares_prepared_data() -> None:
+    query = flatppl("""
+        p = elementof(cartprod(mu = reals, delta = cartpow(reals, 2)))
+        scale = elementof(posreals)
+        g = [1,2,1,2]
+        inputs = (p, scale)
+        outputs = logdensityof(Normal.(p.mu .+ p.delta[g], scale), [0.4,1.0,1.3,2.0])
+    """)
+    score = query.compile(autodiff="source")
+    p = {"mu": jnp.float32(0.5), "delta": jnp.array([0.0, 0.25], dtype=jnp.float32)}
+    scale = jnp.float32(1.5)
+    y = jnp.array([0.4, 1, 1.3, 2], dtype=jnp.float32)
+    residual = y - p["mu"] - jnp.tile(p["delta"], 2)
+    expected = -0.5 * jnp.sum((residual / scale) ** 2 + jnp.log(2 * jnp.pi * scale**2))
+    value, (dp, ds) = jax.jit(jax.value_and_grad(score, argnums=(0, 1)))(p, scale)
+    np.testing.assert_allclose(value, expected, rtol=2e-6)
+    np.testing.assert_allclose(dp["mu"], residual.sum() / scale**2, rtol=2e-6)
+    np.testing.assert_allclose(
+        dp["delta"], residual.reshape(2, 2).sum(0) / scale**2, rtol=2e-6
+    )
+    np.testing.assert_allclose(
+        ds, jnp.sum(residual**2) / scale**3 - 4 / scale, rtol=2e-6
+    )
+    _, tangent = jax.jvp(lambda s: score(p, s), (scale,), (jnp.float32(-2),))
+    np.testing.assert_allclose(tangent, -2 * ds, rtol=2e-6)
+    assert jnp.isnan(jax.value_and_grad(score, 1)(p, -scale)[0])
+
+
+def test_source_gradient_batches_and_differentiates_the_chart() -> None:
+    query = flatppl("x=elementof(posreals)\ninputs=x\noutputs=-x")
+    chart = query.compile_transformed(logdensity=True, autodiff="source")
+    free = jnp.array([-2.0, 0.0, 1.0], dtype=jnp.float32)
+    values, gradients = jax.jit(jax.vmap(jax.value_and_grad(chart.unconstrained)))(free)
+    np.testing.assert_allclose(values, free - jnp.exp(free), atol=2e-6)
+    np.testing.assert_allclose(gradients, 1 - jnp.exp(free), atol=2e-6)
+    total = jax.grad(lambda x: jax.vmap(chart.unconstrained)(x).sum())
+    np.testing.assert_allclose(total(free), gradients, atol=2e-6)
+    outside = jnp.array([-1000.0, 1.0, 1000.0], dtype=jnp.float32)
+    np.testing.assert_allclose(total(outside), [0, 1 - np.e, 0], atol=2e-6)
+
+
+def test_source_binomial_gradient_retains_both_logit_tails() -> None:
+    score = flatppl("""
+        eta = elementof(cartpow(reals, 4))
+        inputs = eta
+        outputs = logdensityof(Binomial.([8, 8, 8, 8], invlogit.(eta)), [2, 6, 8, 0])
+    """).compile(autodiff="source")
+    eta = jnp.array([-250.0, 250.0, 20.0, -20.0], dtype=jnp.float32)
+    value, slope = jax.jit(jax.value_and_grad(score))(eta)
+    assert jnp.isfinite(value)
+    tail = 8 / (1 + np.exp(20.0))
+    np.testing.assert_allclose(slope, [2.0, -2.0, tail, -tail], rtol=2e-6)
+
+
+def test_source_binomial_pooling_preserves_coefficients_and_live_trials() -> None:
+    model = """
+        a = elementof(reals)
+        n = [3, 5, 6, 8, 7, 2]
+        y = [2, 1, 3, 4, 1, 2]
+        x = [0.0, 1.0, 0.0, 1.0, 1.0, 0.0]
+        inputs = a
+        outputs = logdensityof(Binomial.(n, invlogit.(a .+ x)), y)
+    """
+    query = flatppl(model)
+    pooled = jax.value_and_grad(query.compile(autodiff="source"))
+    direct = jax.value_and_grad(
+        query.compile(autodiff="source", sufficient_statistics=False)
+    )
+    for a in (-2.0, 0.0, 1.5):
+        np.testing.assert_allclose(pooled(a), direct(a), rtol=2e-6, atol=5e-6)
+
+    live = flatppl(model.replace("inputs = a", "inputs = (a, n)"))
+    score = jax.jit(jax.value_and_grad(live.compile(autodiff="source")))
+    original = score(0.0, [3, 5, 6, 8, 7, 2])
+    np.testing.assert_allclose(original, pooled(0.0), rtol=2e-6)
+    # One extra failure at p = 1/2 reduces the slope by 1/2.
+    updated = score(0.0, [4, 5, 6, 8, 7, 2])
+    np.testing.assert_allclose(updated[1], original[1] - 0.5, atol=2e-6)
+
+
+def test_source_sparse_product_scores_only_selected_rows() -> None:
+    score = flatppl("""
+        theta = elementof(cartpow(stdsimplex(2), 10))
+        phi = elementof(cartpow(stdsimplex(3), 2))
+        mix(t, P) = transpose(P)*t
+        p = mix.(theta, fill(rowstack(phi), 10))
+        rows = [6, 2, 6, 6, 2, 6, 2, 2]
+        inputs = (theta, phi)
+        outputs = logdensityof(Categorical.(p[rows]), [1, 2, 3, 3, 2, 1, 1, 3])
+    """).compile(autodiff="source")
+    theta = np.array([[0.2, 0.8]] * 10, dtype=np.float32)
+    theta[5] = [0.6, 0.4]
+    phi = np.array([[0.2, 0.3, 0.5], [0.5, 0.4, 0.1]], dtype=np.float32)
+    counts = np.zeros((10, 3))
+    counts[5], counts[1] = [2, 0, 2], [1, 2, 1]
+    p = theta @ phi
+    value, (dt, dp) = jax.value_and_grad(score, (0, 1))(theta, phi)
+    np.testing.assert_allclose(value, (counts * np.log(p)).sum(), rtol=2e-6)
+    np.testing.assert_allclose(dt, (counts / p) @ phi.T, rtol=2e-6)
+    np.testing.assert_allclose(dp, theta.T @ (counts / p), rtol=2e-6)
+    theta[0] = 0  # This row never defines a categorical distribution.
+    np.testing.assert_allclose(jax.value_and_grad(score)(theta, phi)[0], value)
+    theta[1] = 0
+    assert jnp.isnan(jax.value_and_grad(score)(theta, phi)[0])
+
+
+def test_source_scan_record_and_passive_aggregate_axis() -> None:
+    scan = flatppl("""
+        a = elementof(reals)
+        f(s, x, p) = p.a*s + p.k*x
+        inputs = a
+        outputs = sum(scan(f, 1.0, [1.0, 2.0], (a=a, k=2)))
+    """).compile(autodiff="source")
+    # s1 = a + 2 and s2 = a*s1 + 4.
+    np.testing.assert_allclose(jax.grad(scan)(0.5), 4.0)
+    total = flatppl("""
+        x = elementof(reals)
+        inputs = x
+        outputs = aggregate(sum, [], x + [1,2,3][.i])
+    """).compile(autodiff="source")
+    np.testing.assert_allclose(jax.grad(total)(2.0), 3.0)
+
+
+def test_source_gradient_retains_scalar_summary_inputs() -> None:
+    query = flatppl("""
+        x=elementof(cartpow(reals,2))
+        s=elementof(posreals)
+        g=[1,2,1,2]
+        inputs=(x,s)
+        outputs=logdensityof(Normal.(x[g],s),[0.4,1.0,1.3,2.0])
+    """)
+    score = query.compile(autodiff="source")
+    assert score.preparation_stablehlo
+    x = jnp.array([0.5, 1], dtype=jnp.float32)
+    gradient = jax.jit(jax.grad(score))(x, 1.0)
+    np.testing.assert_allclose(gradient, [0.7, 1.0], atol=2e-6)
+
+
+def test_source_products_use_the_selected_coordinates() -> None:
+    f = flatppl("""
+        x = elementof(cartpow(reals, 2))
+        a = elementof(reals)
+        inputs = (x, a)
+        outputs = (x .* a, sum(x .* x))
+    """).compile(autodiff="source")
+    x = jnp.array([2, 3], dtype=jnp.float32)
+    a = jnp.float32(0.5)
+    v = jnp.array([1, -2], dtype=jnp.float32)
+    y, dy = jax.jit(lambda x, v: jax.jvp(lambda t: f(t, a), (x,), (v,)))(x, v)
+    np.testing.assert_array_equal(y[0], a * x)
+    np.testing.assert_array_equal(dy[0], a * v)
+    np.testing.assert_array_equal(dy[1], 2 * jnp.dot(x, v))
+    _, backward = jax.vjp(f, x, a)
+    dx, da = jax.jit(backward)((v, jnp.float32(-1)))
+    np.testing.assert_array_equal(dx, a * v - 2 * x)
+    np.testing.assert_array_equal(da, jnp.dot(x, v))
+    for jac in (jax.jacfwd, jax.jacrev):
+        j = jax.jit(jac(lambda t: f(t, a)))(x)
+        np.testing.assert_array_equal(j[0], np.eye(2) * a)
+        np.testing.assert_array_equal(j[1], 2 * x)
+    total = jax.grad(lambda t: jax.vmap(f, (0, None))(jnp.stack([x, v]), t)[0].sum())
+    np.testing.assert_array_equal(total(a), (x + v).sum())
+
+
+def test_source_product_derivatives_share_fixed_inputs() -> None:
+    score = flatppl("""
+        x=elementof(cartpow(reals,2))
+        g=[1,2,1,2]
+        inputs=x
+        outputs=logdensityof(Normal.(x[g],1.0),[0.4,1.0,1.3,2.0])
+    """).compile(autodiff="source")
+    assert score.preparation_stablehlo
+    x = jnp.array([0.3, -1], dtype=jnp.float32)
+    for hessian in (jax.hessian, lambda f: jax.jacrev(jax.grad(f))):
+        np.testing.assert_allclose(
+            jax.jit(hessian(score))(x), -2 * np.eye(2), atol=2e-6
+        )
+
+
+def test_source_mixed_input_record_and_passive_output() -> None:
+    f = flatppl("""
+        p = elementof(cartprod(x = reals, n = integers))
+        inputs = p
+        outputs = record(y = p.x * p.n, count = p.n)
+    """).compile(autodiff="source")
+
+    def g(x: jax.Array) -> jax.Array:
+        return f({"x": x, "n": 3})["y"]
+
+    assert jax.jit(jax.grad(g))(jnp.float32(2)) == 3
+
+
+def test_source_complex_products_use_jax_cotangents_and_accumulate_indices() -> None:
+    f = flatppl("""
+        z = elementof(cartpow(complexes, 2))
+        inputs = z
+        outputs = (z .* z .+ conj.(z), z[[2, 1, 2]])
+    """).compile(autodiff="source")
+
+    def reference(z: jax.Array) -> tuple[jax.Array, jax.Array]:
+        return z * z + z.conj(), z[jnp.array([1, 0, 1])]
+
+    z = jnp.array([1 + 2j, -0.5 + 0.5j], dtype=jnp.complex64)
+    t = jnp.array([-1j, 1 + 1j], dtype=jnp.complex64)
+    weights = (t, jnp.array([1j, 2j, 1.0], dtype=z.dtype))
+    for a, b in zip(
+        jax.jvp(f, (z,), (t,))[1], jax.jvp(reference, (z,), (t,))[1], strict=True
+    ):
+        np.testing.assert_allclose(a, b)
+    np.testing.assert_allclose(
+        jax.vjp(f, z)[1](weights)[0], jax.vjp(reference, z)[1](weights)[0]
+    )
+    loss = flatppl("z=elementof(complexes)\ninputs=z\noutputs=abs2(z)").compile(
+        autodiff="source"
+    )
+    np.testing.assert_allclose(jax.jit(jax.grad(loss))(z[0]), 2 * z[0].conj())
+
+
+def test_source_link_derivatives_survive_finite_tail_rounding() -> None:
+    score = flatppl("""
+        x = elementof(cartpow(reals, 2))
+        p = invlogit.(x)
+        y = ifelse(x[1] > 0.0, invlogit(x[1]), 0.5)
+        inputs = x
+        outputs = logdensityof(Binomial(10, p[1]), 3) + logdensityof(Bernoulli(y), false) + logdensityof(Poisson(exp(x[2])), 3) + logdensityof(Categorical(softmax(x)), 2) + log(exp(x[2]))
+    """).compile(autodiff="source")
+    value, grad = jax.jit(jax.value_and_grad(score))(
+        jnp.array([40.0, -1000.0], dtype=jnp.float32)
+    )
+    assert jnp.isfinite(value)
+    # First coordinate has contributions -7, -1 and -1. Second has 3, 1 and 1.
+    np.testing.assert_allclose(grad, [-9.0, 5.0])
+
+
+def test_source_derivatives_at_continuous_extensions() -> None:
+    f = flatppl("""
+        x = elementof(reals)
+        inputs = x
+        p = [x*x, 0.25+x, 0.75-x-x*x]
+        outputs = logdensityof(Dirichlet([1.0, 2.0, 2.0]), p)
+    """).compile(autodiff="source")
+    np.testing.assert_allclose(jax.grad(f)(0.0), 1 / 0.25 - 1 / 0.75, rtol=2e-6)
+
+    power = flatppl(
+        "x=elementof(posreals)\ny=elementof(reals)\ninputs=(x,y)\noutputs=x^y"
+    ).compile(autodiff="source")
+    np.testing.assert_allclose(jax.grad(jax.grad(power), 1)(2.0, 0.0), 0.5)
+    tanh = flatppl("x=elementof(reals)\ninputs=x\noutputs=tanh(x)").compile(
+        autodiff="source"
+    )
+    np.testing.assert_allclose(jax.grad(jax.grad(jax.grad(tanh)))(0.0), -2.0)

@@ -1,13 +1,54 @@
 # JAX and differentiation
 
 `Module.compile()` emits StableHLO through the bundled Rust compiler and returns
-a JAX callable. JAX/XLA compiles and executes it. Enzyme-JAX provides the
-derivative rules for the imported program.
+a JAX callable. JAX/XLA compiles and executes it.
+
+## Source differentiation
+
+For a scalar score, `autodiff="source"` asks Rust for a single query that
+returns the value and the derivatives of the requested inputs. JAX links
+the resulting StableHLO directly. This path does not invoke Enzyme.
+
+```python
+import jax
+import jax.numpy as jnp
+from flatppl import flatppl
+
+query = flatppl("""
+    mu = elementof(reals)
+    inputs = mu
+    outputs = logdensityof(Normal(mu, 1.0), 2.0)
+""")
+score = query.compile(autodiff="source")
+value, slope = jax.jit(jax.value_and_grad(score))(jnp.float32(0.5))
+# The derivative with respect to mu is 2.0 - 0.5.
+```
+
+Pass `score` directly to BlackJAX. For constrained parameters, use
+`query.compile_transformed(logdensity=True, autodiff="source").unconstrained`.
+Fixed summaries stay outside the differentiated inputs. A batch maps the joint
+query over the requested axes.
+
+For a vector or structured result, use `jax.jvp` or `jax.vjp`. Rust emits
+the requested product directly. For example, a direction of `2` at
+`x = 3` gives the derivatives `(2, 12)` of `(x, x²)`.
+
+```python
+pair = flatppl("x = elementof(reals)\ninputs = x\noutputs = (x, x*x)")
+f = pair.compile(autodiff="source")
+values, slopes = jax.jvp(f, (jnp.float32(3),), (jnp.float32(2),))
+```
+
+Source AD accepts real and complex inputs. Complex cotangents follow the JAX
+convention. Higher derivatives require a rule for each operation in the
+derivative query. Missing rules raise an error. The default `autodiff=True`
+uses Enzyme. `optimize_forward=True` requests Enzyme passes and is incompatible
+with `autodiff="source"`.
 
 ## Supported transformations
 
-The pinned dependency set is JAX/jaxlib 0.12.0.1 with our Enzyme
-`0.0.15+flatppl.23` alpha wheels. See [installation](installation.md).
+The table covers the default Enzyme backend with JAX/jaxlib 0.12.0.1 and
+our `0.0.15+flatppl.23` alpha wheels. See [installation](installation.md).
 
 | Operation | Current status |
 | --- | --- |

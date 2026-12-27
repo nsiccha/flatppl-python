@@ -72,6 +72,9 @@ By default, `compile()`, `compile_transformed()` and `logdensity()` compute
 eligible summaries of fixed data once for the module's data snapshot, precision
 and device. Scores, gradients and batches reuse those arrays. Calling `set()`
 with new data or loading files in a fresh context prepares the new binding.
+This also applies to an explicit `qr(X)` on a fixed design. For example, a
+regression can prepare `R`, `transpose(Q) * y` and the residual sum of squares
+once. A design passed as a query input is factored at each call.
 `CompiledFunction.preparation_stablehlo` contains the program that produced the
 summaries. It is `None` for an inline score. A failed preparation check also
 uses the inline score so that calls retain their usual runtime checks.

@@ -2,6 +2,7 @@
 
 import importlib.metadata
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -55,6 +56,29 @@ html_title = project
 html_baseurl = "https://flatppl.org/flatppl-python/"
 html_show_sourcelink = False
 html_show_copyright = False
+
+
+def _colours(css: str) -> dict[str, str]:
+    """Pass the shared colours to Furo's light, dark and automatic modes."""
+    return dict(re.findall(r"--(fp-[\w-]+):\s*(#[\da-fA-F]+);", css))
+
+
+_theme = Path(
+    os.environ.get(
+        "FLATPPL_THEME_DIR", Path(__file__).resolve().parents[2] / "flatppl-theme"
+    )
+)
+if "FLATPPL_THEME_DIR" in os.environ or (_theme / "tokens.css").is_file():
+    html_css_files.append("colours.css")
+    _light, _dark = (
+        (_theme / "tokens.css")
+        .read_text(encoding="utf-8")
+        .split(':root[data-theme="dark"]')
+    )
+    html_theme_options = {
+        "light_css_variables": _colours(_light),
+        "dark_css_variables": _colours(_dark),
+    }
 
 autodoc_member_order = "bysource"
 autodoc_typehints = "description"
