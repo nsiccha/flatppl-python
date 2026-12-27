@@ -19,6 +19,29 @@ DESIGN = np.array([[1, 0], [1, 1], [1, -1], [1, 2], [1, 3], [1, -2]])
 RESPONSE = np.array([0.5, 1.4, -0.1, 2.8, 3.1, -2.0])
 
 
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_authored_qr_reuses_fixed_projections_in_batched_gradients(dtype: str) -> None:
+    query = flatppl("""
+        X = colstack([ones(6), [0.0,1.0,-1.0,2.0,3.0,-2.0]])
+        y = [0.5,1.4,-0.1,2.8,3.1,-2.0]
+        factor = qr(X)
+        projected = transpose(factor.Q) * y
+        residual = sum((y - factor.Q * projected) .^ 2)
+        beta = elementof(cartpow(reals,2))
+        inputs = beta
+        outputs = residual + sum((projected - factor.R * beta) .^ 2)
+    """)
+    with jax.enable_x64(dtype == "float64"):
+        score = query.compile(dtype=dtype)
+        assert score.preparation_stablehlo
+        beta = jnp.array([[0.1, 0.8], [-0.5, 1.2]], dtype=dtype)
+        value, gradient = jax.jit(jax.vmap(jax.value_and_grad(score)))(beta)
+        residual = np.asarray(beta) @ DESIGN.T - RESPONSE
+        tol = 8e-6 if dtype == "float32" else 2e-13
+        np.testing.assert_allclose(value, (residual**2).sum(axis=1), rtol=tol)
+        np.testing.assert_allclose(gradient, 2 * residual @ DESIGN, atol=tol, rtol=tol)
+
+
 def regression(directory: Path) -> Module:
     (directory / "x.json").write_text(json.dumps(DESIGN.tolist()))
     (directory / "y.json").write_text(json.dumps(RESPONSE.tolist()))

@@ -53,7 +53,7 @@ def test_complex_arrays_preserve_conjugation_and_reductions() -> None:
         x = external(cartpow(complexes, 2))
         step(s, y) = s + y
         inputs = (A, x)
-        outputs = (A*x, row_gram(A), col_gram(A), quadform(A, x), diag(A),
+        outputs = (A*x, row_gram(A), col_gram(A), quadform(A, x), diag(A, 0),
                    trace(A), adjoint(x)*x, transpose(x)*x, l2norm(x),
                    scan(step, complex(0.0, 0.0), x), prod(x), aggregate(mean, [], x[.i]))
     """).compile(autodiff=False)

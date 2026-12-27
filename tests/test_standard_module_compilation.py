@@ -15,7 +15,7 @@ from flatppl import flatppl
     [
         (
             "splines",
-            "m.interp_cubic(x, [0., 1., 2.], [0., 1., 0.])",
+            'm.interp_cubic(x, [0., 1., 2.], [0., 1., 0.], "constant")',
             0.5,
             0.6875,
             1.125,
@@ -53,3 +53,29 @@ def test_standard_module_extensions_compile_and_differentiate(
             checkify.JaxRuntimeError, match="outside their declared domain"
         ):
             error.throw()
+
+
+@pytest.mark.parametrize("dtype,tol", [("float32", 1e-4), ("float64", 2e-10)])
+def test_special_function_source_gradient_in_query(dtype: str, tol: float) -> None:
+    # For x > 0, I_v(-x) = exp(iπv) I_v(x). At v=0 the imaginary
+    # parts vanish and the shared order derivative sums π I_0(x).
+    with jax.enable_x64():
+        query = flatppl("""
+            sf = standard_module("special-functions", "0.1")
+            v = external(reals)
+            a = external(posreals)
+            b = external(posreals)
+            inputs = (v, a, b)
+            y = sum(imag.(sf.bessel_i.(v, [-1.0, -2.0]))) + sf.betainc(a, b, 0.25)
+            g = gradient(y, v, a, b)
+            outputs = [g.v, g.a, g.b]
+        """).compile(dtype=dtype, autodiff=False)
+        zero, one = jnp.asarray([0.0, 1.0], dtype=dtype)
+        error, actual = jax.jit(checkify.checkify(query))(zero, one, one)
+        error.throw()
+        expected = [
+            np.pi * (np.i0(1.0) + np.i0(2.0)),
+            0.25 * np.log(0.25),
+            -0.75 * np.log(0.75),
+        ]
+        np.testing.assert_allclose(actual, expected, rtol=tol)

@@ -163,6 +163,7 @@ draws = jax.vmap(jax.vmap(target.constrain))(free_draws)
 Float32 is the default. Enable JAX x64 and pass `dtype="float64"` to
 `compile_transformed` for float64. Keep BlackJAX's adaptation in the same
 precision. See [JAX support](jax.md) for batching, sharding and device setup.
+For independent chains on one GPU, [batch the complete sampling loop](jax.md#run-independent-chains-on-one-gpu).
 
 The transforms and density correction execute inside StableHLO. No Python
 callbacks run during sampling. The package supplies no sampler and does not

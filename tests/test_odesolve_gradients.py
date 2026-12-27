@@ -185,9 +185,10 @@ def test_sensitivity_control_keeps_the_draws_of_a_query_that_draws() -> None:
         outputs = rand(Normal(odesolve(decay, [1.0], 0.0, [1.0], k)[1][1], 1.0), state)
     """)
     key = jnp.array([1729, 0], dtype=jnp.uint64)
-    default, controlled = (
-        query.compile(autodiff=False, ode_sensitivity_control=control)(key, 0.5)
-        for control in (False, True)
-    )
+    default = query.compile(autodiff=False)(key, 0.5)
+    draw = query.compile(autodiff=False, ode_sensitivity_control=True)
+    controlled = draw(key, 0.5)
     np.testing.assert_array_equal(np.asarray(controlled[0]), np.asarray(default[0]))
     np.testing.assert_array_equal(np.asarray(controlled[1]), np.asarray(default[1]))
+    with pytest.raises(TypeError, match="autodiff=False"):
+        jax.jvp(lambda k: draw(key, k)[0], (0.5,), (1.0,))

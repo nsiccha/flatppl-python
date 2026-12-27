@@ -6,6 +6,7 @@ import json
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property, partial
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType, NotImplementedType
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     from ._analysis import ModelAnalysis, PosteriorUpdate
     from ._graph import Graph
     from ._incremental import IncrementalScore
-    from ._jax import Batch, CompiledFunction
+    from ._jax import Batch, CompiledFunction, Derivatives
     from ._schema import BindingInfo, Export, MathRow
     from ._transforms import (
         NormalCoordinatesFunction,
@@ -121,9 +122,11 @@ def native_call[**P, T](
         raise CompilationError(json.loads(str(error))) from None
 
 
+_AD = bool | Literal["source"]
 type _ExportKey = tuple[
     str,
-    bool,
+    _AD,
+    Derivatives,
     tuple[float, float, int] | None,
     str,
     Batch | None,
@@ -512,10 +515,15 @@ class Module:
         self._gradient = gradient
         self._formula: FormulaView | None = None
         self._exports: dict[_ExportKey, Export] = {}
+        self._compiled: dict[tuple[int, int, bool, str, bool], CompiledFunction] = {}
+        self._chart_modules: dict[tuple[bool, tuple[str, ...]], tuple[Module, ...]] = {}
         self._fixed_data = _fixed_data if _fixed_data is not None else _FixedData()
-        items: list[BindingInfo] = json.loads(native.bindings())
-        label = native.source_name
-        self._bindings = MappingProxyType(
+
+    @cached_property
+    def _bindings(self) -> Mapping[str, Binding]:
+        items: list[BindingInfo] = json.loads(self._native.bindings())
+        label = self._native.source_name
+        return MappingProxyType(
             {
                 item["name"]: Binding(
                     module=self,
@@ -1021,7 +1029,7 @@ class Module:
         self,
         *,
         dtype: DTypeLike = "float32",
-        autodiff: bool = True,
+        autodiff: _AD = True,
         integration: Integration | None = None,
         optimize_forward: bool = False,
         target: Literal["cpu", "gpu"] | None = None,
@@ -1032,16 +1040,17 @@ class Module:
     ) -> CompiledFunction:
         """Compile the module's ``inputs`` and ``outputs`` into a JAX function.
 
-        The module reuses exports for the same compiler options and prepared
-        summaries for the same data binding and device.
+        The module reuses the callable for the same compiler options and
+        prepared data binding, so JAX can reuse its trace.
 
         Args:
             dtype: ``"float32"`` or ``"float64"``, or an equal JAX dtype.
                 Float64 needs ``jax.config.update("jax_enable_x64", True)``
                 before this call.
-            autodiff: Emit a program that Enzyme can differentiate. ``False``
-                selects generic emission for value-only queries such as
-                sampling, and JAX differentiation then raises ``TypeError``.
+            autodiff: Use ``"source"`` for Rust source differentiation. Rust
+                emits a joint value and gradient for scalar scores and
+                Jacobian products for structured outputs.
+                ``True`` uses Enzyme. ``False`` disables differentiation.
             integration: Allow numerical scalar marginals and normalizers with
                 these settings. The default requires an exact lowering.
             optimize_forward: Apply extra Enzyme passes to forward calls of
@@ -1097,6 +1106,8 @@ class Module:
             >>> round(float(logdensity(0.0)), 6), float(jax.grad(logdensity)(1.0))
             (-0.918939, -1.0)
         """
+        import jax
+
         from ._jax import CompiledFunction, float_dtype, lowering_target
 
         dtype_name = float_dtype(dtype)
@@ -1110,10 +1121,22 @@ class Module:
             else (integration.rtol, integration.atol, integration.max_intervals)
         )
 
-        def export(prepare: bool, batch: Batch | None = None) -> Export:
+        # A batching rule needs the native module and its exports. Holding self
+        # here would keep every cached Python callable alive through JAX.
+        native = self._native
+        exports = self._exports
+
+        use_source = autodiff == "source"
+        if use_source and optimize_forward:
+            raise ValueError("optimize_forward requires the Enzyme backend")
+
+        def export(
+            prepare: bool, batch: Batch | None = None, derivatives: Derivatives = ()
+        ) -> Export:
             key = (
                 dtype_name,
                 autodiff,
+                derivatives,
                 settings,
                 target_name,
                 batch,
@@ -1121,12 +1144,17 @@ class Module:
                 prepare,
                 ode_sensitivity_control,
             )
-            if key not in self._exports:
+            if key not in exports:
+                emit = (
+                    partial(native.export, derivatives=derivatives)
+                    if use_source
+                    else native.export
+                )
                 result: Export = json.loads(
                     native_call(
-                        self._native.export,
+                        emit,
                         dtype_name,
-                        autodiff,
+                        autodiff is True,
                         settings,
                         batch,
                         target_name,
@@ -1138,8 +1166,8 @@ class Module:
                 if batch is not None:
                     # Every batch shares the scalar preparation and its values.
                     result.pop("preparation", None)
-                self._exports[key] = result
-            return self._exports[key]
+                return exports.setdefault(key, result)
+            return exports[key]
 
         prepare = prepare_fixed_data and sufficient_statistics
         exported = export(prepare)
@@ -1154,20 +1182,38 @@ class Module:
             else:
                 summaries = bound
 
+        # The module owns its exports and each callable retains its summary tuple.
+        # Their identities distinguish programs and devices without hashing arrays.
+        key = (
+            id(exported),
+            id(summaries),
+            optimize_forward,
+            checks,
+            jax.config.x64_enabled,
+        )
+        if key in self._compiled:
+            return self._compiled[key]
+
         def export_batch(
             shape: tuple[int, ...], axes: tuple[tuple[int | None, ...], ...]
         ) -> Export:
             return export(prepare, (shape, axes))
 
-        return CompiledFunction(
+        def export_derivative(steps: Derivatives, batch: Batch | None) -> Export:
+            return export(prepare, batch, steps)
+
+        function = CompiledFunction(
             exported,
+            target=target_name,
             summaries=summaries,
-            autodiff=autodiff,
+            autodiff=autodiff is True,
+            export_derivative=export_derivative if use_source else None,
             export_batch=export_batch,
             optimize_forward=optimize_forward,
             gradient=self._gradient,
             checks=checks,
         )
+        return self._compiled.setdefault(key, function)
 
     def prepare_incremental_score(self, *data_inputs: str) -> IncrementalScore:
         """Prepare scalar term queries and their original-order combiner.
@@ -1220,7 +1266,7 @@ class Module:
         *,
         logdensity: bool = False,
         dtype: jax.typing.DTypeLike = "float32",
-        autodiff: bool = True,
+        autodiff: _AD = True,
         integration: Integration | None = None,
         optimize_forward: bool = False,
         target: Literal["cpu", "gpu"] | None = None,
@@ -1239,7 +1285,7 @@ class Module:
         *,
         logdensity: bool = False,
         dtype: jax.typing.DTypeLike = "float32",
-        autodiff: bool = True,
+        autodiff: _AD = True,
         integration: Integration | None = None,
         optimize_forward: bool = False,
         target: Literal["cpu", "gpu"] | None = None,
@@ -1258,7 +1304,7 @@ class Module:
         *,
         logdensity: bool = False,
         dtype: jax.typing.DTypeLike = "float32",
-        autodiff: bool = True,
+        autodiff: _AD = True,
         integration: Integration | None = None,
         optimize_forward: bool = False,
         target: Literal["cpu", "gpu"] | None = None,
@@ -1276,7 +1322,7 @@ class Module:
         *,
         logdensity: bool = False,
         dtype: DTypeLike = "float32",
-        autodiff: bool = True,
+        autodiff: _AD = True,
         integration: Integration | None = None,
         optimize_forward: bool = False,
         target: Literal["cpu", "gpu"] | None = None,
@@ -1461,7 +1507,7 @@ class Module:
         integration: Integration | None,
         optimize_forward: bool,
         target: Literal["cpu", "gpu"] | None,
-        autodiff: bool = True,
+        autodiff: _AD = True,
         checks: Literal["nan", "raise"] = "nan",
         sufficient_statistics: bool = True,
         prepare_fixed_data: bool = True,
@@ -1472,12 +1518,21 @@ class Module:
 
         if self._gradient:
             raise ValueError("transform the scalar query before requesting gradients")
-        native = native_call(
-            self._context._native.transform,  # pyright: ignore[reportPrivateUsage]
-            self._native,
-            logdensity,
-            correlation_factors,
-        )
+        key = (logdensity, tuple(correlation_factors))
+        if key not in self._chart_modules:
+            native = native_call(
+                self._context._native.transform,  # pyright: ignore[reportPrivateUsage]
+                self._native,
+                logdensity,
+                correlation_factors,
+            )
+            self._chart_modules.setdefault(
+                key,
+                tuple(
+                    Module(module, self._context, _fixed_data=self._fixed_data)
+                    for module in native
+                ),
+            )
 
         def compile_module(module: Module) -> CompiledFunction:
             return module.compile(
@@ -1493,8 +1548,7 @@ class Module:
             )
 
         unconstrained, constrain, unconstrain = (
-            compile_module(Module(module, self._context, _fixed_data=self._fixed_data))
-            for module in native
+            compile_module(module) for module in self._chart_modules[key]
         )
         return TransformedFunction(
             compile_module(self), unconstrained, constrain, unconstrain

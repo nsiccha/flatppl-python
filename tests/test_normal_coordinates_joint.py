@@ -112,10 +112,10 @@ def test_joint_inverse_rejects_parent_rounding_amplified_by_a_child():
 @pytest.mark.parametrize("mean", ["u", "3.*x"])
 def test_new_map_captures_cannot_cross_explicit_callback_graph_cuts(mean: str):
     query = flatppl(
-        f"x=external(reals)\nalias=x\nu=x*x\ny=external(reals)\nr=external(cartpow(reals,2))\nf=functionof(x+y,t=x)\ninputs=(y,alias,u,r)\noutputs=logdensityof(Normal(1.,2.),x)+logdensityof(Normal({mean},3.),y)+sum(f.(r))"
+        f"x=elementof(reals)\nalias=x\nu=x*x\ny=external(reals)\nr=external(cartpow(reals,2))\nf=functionof(x+y,t=x)\ninputs=(y,alias,r)\noutputs=logdensityof(Normal(1.,2.),x)+logdensityof(Normal({mean},3.),y)+sum(f.(r))"
     )
     assert np.isfinite(
-        query.compile()(0.5, -1.0, 10.0, np.array([2.0, 3.0], dtype=np.float32))
+        query.compile()(0.5, -1.0, np.array([2.0, 3.0], dtype=np.float32))
     )
     with pytest.raises(CompilationError):
         query.compile_transformed(
@@ -129,7 +129,7 @@ def test_new_map_captures_cannot_cross_explicit_callback_graph_cuts(mean: str):
 
 def test_independent_captures_preserve_an_explicit_callback_graph_cut():
     query = flatppl(
-        "x=external(reals)\ny=external(reals)\nr=external(cartpow(reals,2))\nf=functionof(x+y,t=x)\ninputs=(x,y,r)\noutputs=logdensityof(Normal(5.,3.),y)+sum(f.(r))"
+        "x=elementof(reals)\ny=external(reals)\nr=external(cartpow(reals,2))\nf=functionof(x+y,t=x)\ninputs=(x,y,r)\noutputs=logdensityof(Normal(5.,3.),y)+sum(f.(r))"
     )
     target = query.compile_transformed(
         normal_coordinates=("y",), logdensity=True, dtype="float64"

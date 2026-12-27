@@ -1,0 +1,33 @@
+:root body[data-theme] {
+  --color-background-primary: var(--fp-bg);
+  --color-background-secondary: var(--fp-surface);
+  --color-background-hover: var(--fp-surface-2);
+  --color-background-border: var(--fp-border);
+  --color-background-item: var(--fp-edge);
+  --color-foreground-primary: var(--fp-text);
+  --color-foreground-secondary: var(--fp-text-muted);
+  --color-foreground-muted: var(--fp-text-faint);
+  --color-foreground-border: var(--fp-edge);
+  --color-brand-primary: var(--fp-accent);
+  --color-brand-content: var(--fp-accent);
+  --color-brand-visited: var(--fp-syn-blue);
+  --color-code-background: var(--fp-surface);
+  --color-code-foreground: var(--fp-text);
+  --color-inline-code-background: var(--fp-surface-2);
+  --color-highlighted-background: var(--fp-active-bg);
+  --color-highlight-on-target: var(--fp-active-bg);
+  --color-sidebar-search-border: var(--fp-edge);
+  --color-problematic: var(--fp-syn-red);
+}
+
+/* Keep Pygments' typography in both modes. */
+body[data-theme] .highlight { background: var(--fp-surface); color: var(--fp-text); }
+body[data-theme] .highlight span { color: inherit; }
+body[data-theme] .highlight :is(.n, .o, .p, .ow, .na, .nn) { color: var(--fp-text); }
+body[data-theme] .highlight :is(.k, .kn, .kd, .kr, .kt, .kp) { color: var(--fp-syn-purple); }
+body[data-theme] .highlight :is(.c, .c1, .cm, .cs, .ch, .sd) { color: var(--fp-syn-comment); }
+body[data-theme] .highlight :is(.m, .mi, .mf, .mh, .mo, .mb, .il) { color: var(--fp-syn-green); }
+body[data-theme] .highlight :is(.s, .s1, .s2, .si, .se, .sa, .sr, .sb) { color: var(--fp-syn-string); }
+body[data-theme] .highlight :is(.nf, .nb, .fm) { color: var(--fp-syn-yellow); }
+body[data-theme] .highlight :is(.nc, .ne) { color: var(--fp-syn-cyan); }
+body[data-theme] .highlight :is(.kc, .no, .bp) { color: var(--fp-syn-blue); }

@@ -11,6 +11,43 @@ import pytest
 from flatppl import CompilationError, flatppl
 
 
+def test_mixed_width_gradient_respects_lowering_target() -> None:
+    inputs = """
+        a = elementof(reals)
+        x = elementof(cartpow(reals, 40))
+        inputs = (a, x)
+    """
+    model = flatppl(
+        inputs
+        + """
+        step(state, v) = tanh(state) + v
+        outputs = sum(scan(step, a, x))
+    """
+    )
+    a = jnp.float32(0.5)
+    x = jnp.linspace(-0.2, 0.2, 40, dtype=jnp.float32)
+
+    def reference(a: jax.Array, x: jax.Array) -> jax.Array:
+        def step(state: jax.Array, v: jax.Array) -> tuple[jax.Array, jax.Array]:
+            value = jnp.tanh(state) + v
+            return value, value
+
+        return jnp.sum(jax.lax.scan(step, a, x)[1])
+
+    expected = jax.grad(reference, argnums=(0, 1))(a, x)
+    for target in ("gpu", "cpu"):
+        function = model.compile(target=target)
+        gradient = jax.jit(jax.grad(function, argnums=(0, 1)))
+        assert ("stablehlo.optimization_barrier" in gradient.lower(a, x).as_text()) == (
+            target == "gpu"
+        )
+        for actual, wanted in zip(gradient(a, x), expected, strict=True):
+            np.testing.assert_allclose(actual, wanted, rtol=2e-5)
+    straight = flatppl(inputs + "outputs = a * sum(x .* x)").compile(target="gpu")
+    lowered = jax.jit(jax.grad(straight, argnums=(0, 1))).lower(a, x)
+    assert "stablehlo.optimization_barrier" not in lowered.as_text()
+
+
 def test_matrix_exponential_zero_and_noncommuting_derivatives() -> None:
     from jax.experimental import checkify
 
@@ -394,7 +431,7 @@ def test_scan_table_input_and_explicit_boundary() -> None:
 
 def test_scan_extent_keeps_one_step_body() -> None:
     operation_counts = []
-    for size in (2, 257):
+    for size in (2, 129, 257):
         function = flatppl(f"""
             alpha = elementof(reals)
             xs = external(cartpow(reals, {size}))
@@ -414,7 +451,12 @@ def test_scan_extent_keeps_one_step_body() -> None:
         values = np.asarray(xs, dtype=np.float64)
         expected = (values @ weights, values @ derivatives)
         np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
-        operation_counts.append(function.stablehlo.count("stablehlo."))
+        # Short scans can unroll. Compare the loop body at two long extents.
+        if size > 2:
+            hlo = function.stablehlo
+            assert hlo.count("stablehlo.while") == 1
+            assert hlo.count("stablehlo.multiply") == 1
+            operation_counts.append(hlo.count("stablehlo."))
     assert operation_counts[0] == operation_counts[1]
 
 
@@ -562,3 +604,23 @@ def test_empty_selection_in_scan_preserves_values_and_batched_gradients() -> Non
     values, gradients = jax.jit(jax.vmap(jax.value_and_grad(function)))(points)
     np.testing.assert_allclose(values, 2 * points**2 + 4, atol=1e-6)
     np.testing.assert_allclose(gradients, 4 * points, atol=1e-6)
+
+
+def test_mapped_tile_and_scatter_keep_cells_separate() -> None:
+    model = flatppl("""
+        v = elementof(cartpow(reals, 3))
+        indices = elementof(cartpow(integers, 3))
+        inputs = (v, indices)
+        tiles = broadcast(x -> tile([x, x + 1.0], 3), v)
+        counts = broadcast(i -> scatter(1.0, 3, i), indices)
+        sums = broadcast(x -> scatter([x, x + 1.0], 3, [2, 2]), v)
+        outputs = (tiles, counts, sums)
+    """)
+    values = np.array([1.0, -2.0, 4.0], dtype=np.float32)
+    indices = np.array([3, 1, 3], dtype=np.int32)
+    tiles, counts, sums = model.compile(autodiff=False)(values, indices)
+    np.testing.assert_array_equal(
+        tiles, np.tile(np.stack([values, values + 1], axis=1), (1, 3))
+    )
+    np.testing.assert_array_equal(counts, np.eye(3)[indices - 1])
+    np.testing.assert_array_equal(sums, (2 * values[:, None] + 1) * np.array([0, 1, 0]))

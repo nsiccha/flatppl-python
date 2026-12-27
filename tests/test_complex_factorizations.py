@@ -69,7 +69,7 @@ def test_complex_reductions_and_branch_remain_differentiable() -> None:
         b = 2 * x - im
         A = rowstack([[a, 0], [0, b]])
         terms = [a, b, 2 + im]
-        y = sum(diag(A)) + prod(terms) + mean(terms)
+        y = sum(diag(A, 0)) + prod(terms) + mean(terms)
         inputs = x
         outputs = real(ifelse(x > 0, y, x))
     """).compile()

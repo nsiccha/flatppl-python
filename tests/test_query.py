@@ -24,6 +24,24 @@ shifted = sum(x) + 1.0
 """
 
 
+@pytest.mark.parametrize(
+    ("measure", "slope"),
+    [
+        ("NegativeBinomial(r, 1.0)", -math.log(2.0)),
+        ("NegativeBinomial2(1.0, r)", -math.log1p(1e8) + 1 / (1 + 1e-8)),
+    ],
+)
+def test_zero_count_shape_gradient(measure: str, slope: float) -> None:
+    query = flatppl(
+        "r = external(posreals)\nk = external(nonnegintegers)\n"
+        f"inputs = (r, k)\noutputs = logdensityof({measure}, k)"
+    ).compile()
+    gradient = jax.jit(jax.grad(query))
+    np.testing.assert_allclose(
+        gradient(jnp.float32(1e-8), jnp.int32(0)), slope, rtol=2e-6
+    )
+
+
 def model() -> Module:
     return flatppl(MODEL).set(n=2, x_data=[0.1, 0.3])
 

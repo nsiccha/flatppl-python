@@ -1,4 +1,4 @@
-"""Schema packing around Enzyme-JAX's imported StableHLO primitive."""
+"""Pack query inputs and register the JAX batching and derivative rules."""
 
 from __future__ import annotations
 
@@ -7,14 +7,14 @@ from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from math import prod
 from types import MappingProxyType
 from typing import Any, Literal, cast
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from enzyme_ad.jax import enzyme_call, hlo_call, optimization_passes
-from jax.core import Tracer
+from jax.core import ShapedArray, Tracer
 from jax.custom_batching import custom_vmap
 from jax.custom_derivatives import SymbolicZero
 from jax.experimental import checkify
@@ -23,11 +23,14 @@ from numpy.typing import NDArray
 
 from ._frozen import freeze
 from ._schema import Export, Schema, TensorSchema
+from ._stablehlo import execute, product
 from ._tables import columns as table_columns
 
 type Axes = tuple[tuple[int | None, ...], ...]
 type Batch = tuple[tuple[int, ...], Axes]
 type ExportBatch = Callable[[tuple[int, ...], Axes], Export]
+type Derivatives = tuple[tuple[str, tuple[str, ...]], ...]
+type ExportDerivative = Callable[[Derivatives, Batch | None], Export]
 type _Call = Callable[..., tuple[jax.Array, ...]]
 
 # JAX 0.12.0.1 types its transforms with a bare Callable, and jaxlib 0.12.0.1 ships
@@ -40,7 +43,7 @@ type _Call = Callable[..., tuple[jax.Array, ...]]
 # alive, because its batching rule exports from that module.
 PROGRAM_CACHE_SIZE = 256
 _OPERATION = re.compile(r'(?:= |^\s+)"?stablehlo\.([a-z_]+)', re.MULTILINE)
-_programs: OrderedDict[tuple[str, Axes, int, bool, bool], _Call] = OrderedDict()
+_programs: OrderedDict[tuple[str, Axes, int, bool, bool, bool], _Call] = OrderedDict()
 
 
 def float_dtype(dtype: DTypeLike) -> str:
@@ -80,6 +83,13 @@ def pack_tensor(
 ) -> jax.Array:
     """Convert a tensor without silently narrowing integers or discarding complex parts."""
     dtype = jnp.dtype(dtype_name)
+    if (
+        isinstance(value, jax.Array)
+        and value.dtype == dtype
+        and not value.weak_type
+        and dtype == jax.dtypes.canonicalize_dtype(dtype)
+    ):
+        return value
     if dtype.kind in "iu" and not any(
         isinstance(leaf, (jax.Array, Tracer)) for leaf in jax.tree.leaves(value)
     ):
@@ -219,6 +229,8 @@ def _complex_derivative_call(
     source: str, primals: tuple[jax.Array, ...], output_mask: tuple[bool, ...]
 ) -> _Call:
     """Keep Enzyme's transpose on real tensors, with JAX handling the complex ABI."""
+    from enzyme_ad.jax import enzyme_call, hlo_call
+
     input_mask = tuple(value.dtype.kind == "c" for value in primals)
 
     def real_boundary(*components: jax.Array) -> tuple[jax.Array, ...]:
@@ -256,32 +268,61 @@ def _complex_derivative_call(
     return evaluate
 
 
+def _execute(
+    source: str, cell: Export, batch: tuple[int, ...], *args: jax.Array
+) -> tuple[jax.Array, ...]:
+    # The physical batch axes precede every result, including the status.
+    outputs = [
+        (batch + tuple(leaf["shape"]), leaf["dtype"])
+        for leaf in _leaves(cell["output"])
+    ]
+    if status := cell.get("runtime_status"):
+        outputs.append((batch, status["dtype"]))
+    return execute(source, tuple(outputs), *args)
+
+
 def _compiled_call(
     exported: Export,
     export_batch: ExportBatch,
     autodiff: bool,
     optimize_forward: bool,
     prepared_count: int,
+    gpu: bool,
 ) -> _Call:
+    input_sizes = {
+        leaf["index"]: prod(leaf["shape"])
+        for item in exported["inputs"]
+        for leaf in _leaves(item["value"])
+    }
+
     def specialize(shape: tuple[int, ...], input_axes: Axes) -> _Call:
         specialization = exported if not shape else export_batch(shape, input_axes)
         source = specialization["stablehlo"]
         # An explicit score may have the same source and allow its summary
         # arguments to be mapped. A fixed-data score shares them across cells.
-        key = (source, input_axes, prepared_count, autodiff, optimize_forward)
+        key = (source, input_axes, prepared_count, autodiff, optimize_forward, gpu)
         cached = _programs.get(key)
         if cached is not None:
             _programs.move_to_end(key)
             return cached
         has_complex = "complex<" in source
+        gpu_loop = gpu and "stablehlo.while" in source
 
         @jax.jit  # pyright: ignore[reportUnknownMemberType]
         def raw(*args: jax.Array) -> tuple[jax.Array, ...]:
+            # A sensitivity-controlled ODE uses Enzyme inside the solve even
+            # when the caller has disabled differentiation of the query.
+            if not autodiff and "enzyme.fwddiff" not in source:
+                return _execute(source, exported, shape, *args)
+            from enzyme_ad.jax import hlo_call
+
             return tuple(hlo_call(*args, source=source))
 
         forward = raw
         # Enzyme's optional loop optimizer does not preserve all counter types.
         if optimize_forward and "stablehlo.while" not in source:
+            from enzyme_ad.jax import hlo_call, optimization_passes
+
             passes = optimization_passes(enable_loop_raising_passes=False)
 
             @jax.jit  # pyright: ignore[reportUnknownMemberType]
@@ -301,7 +342,8 @@ def _compiled_call(
                 )
                 for mapped, old in zip(in_batched, input_axes, strict=True)
             )
-            result = specialize((size, *shape), axes)(*args)
+            # JAX maps the outer result mask over the batched return values.
+            result = specialize((size, *shape), axes)(None, *args)
             return result, tuple(True for _ in result)
 
         call = jax.custom_jvp(mapped)
@@ -339,10 +381,17 @@ def _compiled_call(
                     args[i] = value
                 return evaluate(*args)  # pyright: ignore[reportUnknownVariableType]
 
+            directions = tuple(tangents[i] for i in active)
+            if gpu_loop:
+                # Packing reductions from a loop beside a vector can serialize
+                # their work in one GPU block. Straight-line kernels fuse well.
+                sizes = [input_sizes[i] for i in active if i in input_sizes]
+                if 1 in sizes and max(sizes) >= 32:
+                    directions = jax.lax.optimization_barrier(directions)  # pyright: ignore[reportUnknownMemberType]
             outputs, derivatives = jax.jvp(  # pyright: ignore[reportUnknownMemberType]
                 differentiate,
                 tuple(primals[i] for i in active),
-                tuple(tangents[i] for i in active),
+                directions,
             )
             # Discrete results, including device status, have no tangent space.
             # Enzyme returns integer zeros; JAX custom JVPs require float0.
@@ -353,23 +402,154 @@ def _compiled_call(
                 for output, derivative in zip(outputs, derivatives, strict=True)
             )
 
-        program: _Call = jax.jit(call)  # pyright: ignore[reportUnknownMemberType]
+        def evaluate(
+            status_index: int | None, *args: jax.Array
+        ) -> tuple[jax.Array, ...]:
+            values = call(*args)
+            return (
+                values
+                if status_index is None
+                else _mask_parameters(values, status_index)
+            )
+
+        program: _Call = jax.jit(evaluate, static_argnums=0)  # pyright: ignore[reportUnknownMemberType]
         _programs[key] = program
         if len(_programs) > PROGRAM_CACHE_SIZE:
             _programs.popitem(last=False)
         return program
 
-    count = sum(1 for item in exported["inputs"] for _ in _leaves(item["value"]))
-    return specialize((), ((),) * (count + prepared_count))
+    return specialize((), ((),) * (len(input_sizes) + prepared_count))
+
+
+def _source_ad(
+    forward: _Call,
+    exported: Export,
+    export_derivative: ExportDerivative,
+    nan_index: int | None,
+    prepared_count: int,
+    gpu: bool,
+    steps: Derivatives = (),
+) -> _Call:
+    """Differentiate the live query, reusing its fixed inputs and status."""
+    call = jax.custom_jvp(forward)
+    outputs = tuple(_leaves(exported["output"]))
+
+    def continuous(field: TensorSchema) -> bool:
+        return np.dtype(field["dtype"]).kind in "fc"
+
+    active_outputs = tuple(x for x in outputs if continuous(x))
+    n_inputs = sum(1 for field in exported["inputs"] for _ in _leaves(field["value"]))
+
+    # JAX types both halves alike, but its status tangent is a NumPy float0.
+    @partial(call.defjvp, symbolic_zeros=True)  # pyright: ignore[reportArgumentType]
+    def derivative(
+        primals: tuple[jax.Array, ...], tangents: tuple[Any, ...]
+    ) -> tuple[tuple[jax.Array, ...], tuple[jax.Array | NDArray[np.void], ...]]:
+        names: list[str] = []
+        indices: list[int] = []
+        for item in exported["inputs"]:
+            leaves = tuple(_leaves(item["value"]))
+            if all(isinstance(tangents[x["index"]], SymbolicZero) for x in leaves):
+                continue
+            active = [x["index"] for x in leaves if continuous(x)]
+            if active:
+                names.append(item["name"])
+                indices.extend(active)
+
+        def evaluate(
+            mode: str, args: tuple[jax.Array, ...], directions: tuple[jax.Array, ...]
+        ) -> tuple[jax.Array, ...]:
+            path = (*steps, (mode, tuple(names)))
+            joint = export_derivative(path, None)
+
+            def batch(shape: tuple[int, ...], axes: Axes) -> Export:
+                return export_derivative(path, (shape, axes))
+
+            program = _compiled_call(joint, batch, False, False, prepared_count, gpu)
+            status = joint.get("runtime_status")
+            mask = status["index"] if nan_index is not None and status else None
+            evaluate_joint = _source_ad(
+                partial(program, mask),
+                joint,
+                export_derivative,
+                mask,
+                prepared_count,
+                gpu,
+                path,
+            )
+            # Product inputs precede any shared summaries in the physical ABI.
+            return evaluate_joint(*args[:n_inputs], *directions, *args[n_inputs:])
+
+        # Scalar scores use one joint evaluation. JAX transposes just the
+        # inner product, which shares the primal computation with the gradient.
+        if (
+            exported["output"]["kind"] == "tensor"
+            and np.dtype(outputs[0]["dtype"]).kind == "f"
+            and not outputs[0]["shape"]
+            and names
+        ):
+            values = evaluate("gradient", primals, ())
+            tangent = jnp.zeros_like(values[0])  # pyright: ignore[reportUnknownMemberType]
+            for i, grad in zip(indices, values[1 : 1 + len(indices)], strict=True):
+                direction = tangents[i]
+                if not isinstance(direction, SymbolicZero):
+                    tangent = tangent + jnp.sum((grad.conj() * direction).real)
+            if not exported.get("runtime_status"):
+                return (values[0],), (tangent,)
+            if len(values) != 2 + len(indices):
+                raise TypeError("source AD lost the query runtime status")
+            code = values[-1]
+            return (values[0], code), (
+                tangent,
+                np.zeros(code.shape, dtype=jax.dtypes.float0),
+            )
+
+        def push(
+            args: tuple[jax.Array, ...], directions: tuple[jax.Array, ...]
+        ) -> tuple[jax.Array, ...]:
+            return evaluate("jvp", args, directions)[
+                len(outputs) : len(outputs) + len(active_outputs)
+            ]
+
+        def pull(
+            args: tuple[jax.Array, ...], weights: tuple[jax.Array, ...]
+        ) -> tuple[jax.Array, ...]:
+            # Rust uses Re(conj(bar) * dx), JAX uses Re(bar * dx).
+            bars = tuple(x.conj() for x in weights)
+            result = evaluate("vjp", args, bars)
+            return tuple(
+                x.conj() for x in result[len(outputs) : len(outputs) + len(indices)]
+            )
+
+        values = call(*primals)
+        directions = tuple(
+            jnp.zeros_like(primals[i])  # pyright: ignore[reportUnknownMemberType]
+            if isinstance(tangents[i], SymbolicZero)
+            else tangents[i]
+            for i in indices
+        )
+        shapes = tuple(
+            ShapedArray(tuple(x["shape"]), np.dtype(x["dtype"])) for x in active_outputs
+        )
+        products = iter(
+            product(primals, directions, push, pull, shapes) if names and shapes else ()
+        )
+        return values, tuple(
+            (next(products) if names else jnp.zeros_like(value))  # pyright: ignore[reportUnknownMemberType]
+            if jnp.issubdtype(value.dtype, jnp.inexact)
+            else np.zeros(value.shape, dtype=jax.dtypes.float0)
+            for value in values
+        )
+
+    return call
 
 
 def run_preparation(preparation: Export) -> tuple[jax.Array, ...] | None:
     """Execute the zero-input program and return its summaries on the device."""
-    source = preparation["stablehlo"]
 
     @jax.jit  # pyright: ignore[reportUnknownMemberType]
     def run() -> tuple[jax.Array, ...]:
-        return tuple(hlo_call(source=source))
+        return _execute(preparation["stablehlo"], preparation, ())
 
     results = cast(tuple[jax.Array, ...], run())
     if (status := preparation.get("runtime_status")) and int(
@@ -389,6 +569,18 @@ def _nan_where(invalid: jax.Array, leaf: jax.Array) -> jax.Array:
         return leaf
     mask = jnp.reshape(invalid, invalid.shape + (1,) * (leaf.ndim - invalid.ndim))
     return jnp.where(mask, jnp.nan, leaf)
+
+
+def _mask_parameters(
+    values: tuple[jax.Array, ...], status_index: int
+) -> tuple[jax.Array, ...]:
+    invalid = values[status_index] == PARAMETER_OUTSIDE_SET
+    return tuple(
+        jnp.where(invalid, 0, value)
+        if i == status_index
+        else _nan_where(invalid, value)
+        for i, value in enumerate(values)
+    )
 
 
 def _check_status(error: jax.Array) -> None:
@@ -470,7 +662,6 @@ class CompiledFunction:
     _input_count: int = field(repr=False)
     _requires_x64: bool = field(repr=False)
     _gradient: bool = field(repr=False)
-    _nan_index: int | None = field(repr=False)
     _check_index: int | None = field(repr=False)
     _summaries: tuple[jax.Array, ...] = field(repr=False)
 
@@ -480,6 +671,8 @@ class CompiledFunction:
         *,
         autodiff: bool,
         export_batch: ExportBatch,
+        export_derivative: ExportDerivative | None = None,
+        target: Literal["cpu", "gpu"] = "cpu",
         summaries: tuple[jax.Array, ...] = (),
         optimize_forward: bool = False,
         gradient: bool = False,
@@ -488,7 +681,7 @@ class CompiledFunction:
         if checks not in ("nan", "raise"):
             raise ValueError('checks must be "nan" or "raise"')
         if exported["entry_point"] != "main":
-            raise ValueError("Enzyme-JAX requires an export with entry point main")
+            raise ValueError("JAX requires an export with entry point main")
         source = exported["stablehlo"]
         preparation = exported.get("preparation")
         schema = freeze(
@@ -509,10 +702,13 @@ class CompiledFunction:
             )
 
         call = _compiled_call(
-            exported, export_batch, autodiff, optimize_forward, len(summaries)
+            exported,
+            export_batch,
+            autodiff,
+            optimize_forward,
+            len(summaries),
+            target == "gpu",
         )
-        # Which results carry the device status that turns a call's values NaN,
-        # and the one that reports through checkify.
         nan_index = check_index = None
         if status := exported.get("runtime_status"):
             codes = set(status.get("codes", range(1, 10)))
@@ -529,11 +725,20 @@ class CompiledFunction:
             None if preparation is None else preparation["stablehlo"],
         )
         object.__setattr__(self, "schema", schema)
-        object.__setattr__(self, "_call", call)
+        evaluate = partial(call, nan_index)
+        if export_derivative is not None:
+            evaluate = _source_ad(
+                evaluate,
+                exported,
+                export_derivative,
+                nan_index,
+                len(summaries),
+                target == "gpu",
+            )
+        object.__setattr__(self, "_call", evaluate)
         object.__setattr__(self, "_input_count", len(inputs))
         object.__setattr__(self, "_requires_x64", requires_x64)
         object.__setattr__(self, "_gradient", gradient)
-        object.__setattr__(self, "_nan_index", nan_index)
         object.__setattr__(self, "_check_index", check_index)
         object.__setattr__(self, "_summaries", summaries)
 
@@ -590,14 +795,6 @@ class CompiledFunction:
         for item in self.schema["inputs"]:
             _pack(item["value"], values[item["name"]], leaves, item["name"])
         result = self._call(*leaves, *self._summaries)
-        if (index := self._nan_index) is not None:
-            # A parameter outside its value set makes the call's results NaN,
-            # which an MCMC sampler rejects as a proposal.
-            invalid = result[index] == PARAMETER_OUTSIDE_SET
-            result = tuple(
-                jnp.where(invalid, 0, leaf) if i == index else _nan_where(invalid, leaf)
-                for i, leaf in enumerate(result)
-            )
         if self._check_index is not None:
             _check_status(_status_for_check(result[self._check_index]))
         return _unpack(self.schema["output"], result)
