@@ -632,10 +632,6 @@ class CompiledFunction:
         jacobian, outputs = jax.jacrev(evaluate, has_aux=True)(values[first])  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
         return outputs, jacobian
 
-    def _reports_checks(self) -> bool:
-        """Whether a call reports runtime checks through ``checkify.check``."""
-        return self._check_index is not None
-
     def _evaluate(self, values: Mapping[str, Any]) -> Any:
         leaves: list[jax.Array | None] = [None] * self._input_count
         for item in self.schema["inputs"]:

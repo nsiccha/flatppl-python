@@ -310,11 +310,10 @@ class Parameter:
 
 # §03 sets of real n-vectors, each written as `name(n)`.
 _VECTOR_SETS = frozenset({"stdsimplex", "ordered", "zerosum"})
-# Sets of real n x n matrices written as `name(n)`: `corrcholesky(n)` holds the
-# Cholesky factors of correlation matrices, the support of LKJCholesky(n, eta).
-_MATRIX_SETS = frozenset({"corrcholesky"})
 # Every set sized by one extent `n`, which is `None` until Module.set binds it.
-_SIZED_SETS = _VECTOR_SETS | _MATRIX_SETS
+# `corrcholesky(n)` holds n x n matrices: the Cholesky factors of correlation
+# matrices, the support of LKJCholesky(n, eta).
+_SIZED_SETS = _VECTOR_SETS | {"corrcholesky"}
 
 
 def _domain_text(domain: Mapping[str, Any]) -> str:
