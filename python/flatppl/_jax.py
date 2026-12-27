@@ -310,7 +310,9 @@ def _compiled_call(
 
         @jax.jit  # pyright: ignore[reportUnknownMemberType]
         def raw(*args: jax.Array) -> tuple[jax.Array, ...]:
-            if not autodiff:
+            # A sensitivity-controlled ODE uses Enzyme inside the solve even
+            # when the caller has disabled differentiation of the query.
+            if not autodiff and "enzyme.fwddiff" not in source:
                 return _execute(source, exported, shape, *args)
             from enzyme_ad.jax import hlo_call
 
