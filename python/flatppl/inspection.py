@@ -359,7 +359,7 @@ class Inspector:
         w /= w.sum()
         before = float(1 / np.dot(old, old))
         ess = float(1 / np.dot(w, w))
-        largest = float(np.max(w))
+        largest = float(w.max())
         overlap = float(np.minimum(w, old).sum())
         weak = ess < before / 2 or overlap < 0.5 or largest > 0.1
         return Reweighting(

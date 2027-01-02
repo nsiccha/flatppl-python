@@ -431,8 +431,9 @@ def _source_ad(
     steps: Derivatives = (),
 ) -> _Call:
     """Differentiate the live query, reusing its fixed inputs and status."""
-    call = jax.custom_jvp(forward)
+    call = jax.custom_jvp(partial(forward, nan_index))
     outputs = tuple(_leaves(exported["output"]))
+    primal_status = exported.get("runtime_status")
 
     def continuous(field: TensorSchema) -> bool:
         return np.dtype(field["dtype"]).kind in "fc"
@@ -469,7 +470,7 @@ def _source_ad(
             status = joint.get("runtime_status")
             mask = status["index"] if nan_index is not None and status else None
             evaluate_joint = _source_ad(
-                partial(program, mask),
+                program,
                 joint,
                 export_derivative,
                 mask,
@@ -478,10 +479,26 @@ def _source_ad(
                 path,
             )
             # Product inputs precede any shared summaries in the physical ABI.
-            return evaluate_joint(*args[:n_inputs], *directions, *args[n_inputs:])
+            values = evaluate_joint(*args[:n_inputs], *directions, *args[n_inputs:])
+            if mode != "gradient" or not primal_status:
+                return values
+            codes = set(primal_status.get("codes", ()))
+            if status and codes.issubset(status.get("codes", ())):
+                return values
+            # The joint export can prove a bound that the primal checks at
+            # runtime. Read only the primal's discrete status before masking.
+            primal = forward(None, *jax.lax.stop_gradient(args))
+            code = primal[primal_status["index"]]
+            if status:
+                code = jnp.where(values[-1] != 0, values[-1], code)
+                values = values[:-1]
+            values = (*values, code)
+            if nan_index is not None:
+                return _mask_parameters(values, len(values) - 1)
+            return values
 
-        # Scalar scores use one joint evaluation. JAX transposes just the
-        # inner product, which shares the primal computation with the gradient.
+        # Scalar scores share the primal computation with the gradient.
+        # JAX transposes just the inner product.
         if (
             exported["output"]["kind"] == "tensor"
             and np.dtype(outputs[0]["dtype"]).kind == "f"
@@ -494,7 +511,7 @@ def _source_ad(
                 direction = tangents[i]
                 if not isinstance(direction, SymbolicZero):
                     tangent = tangent + jnp.sum((grad.conj() * direction).real)
-            if not exported.get("runtime_status"):
+            if not primal_status:
                 return (values[0],), (tangent,)
             if len(values) != 2 + len(indices):
                 raise TypeError("source AD lost the query runtime status")
@@ -725,16 +742,17 @@ class CompiledFunction:
             None if preparation is None else preparation["stablehlo"],
         )
         object.__setattr__(self, "schema", schema)
-        evaluate = partial(call, nan_index)
         if export_derivative is not None:
             evaluate = _source_ad(
-                evaluate,
+                call,
                 exported,
                 export_derivative,
                 nan_index,
                 len(summaries),
                 target == "gpu",
             )
+        else:
+            evaluate = partial(call, nan_index)
         object.__setattr__(self, "_call", evaluate)
         object.__setattr__(self, "_input_count", len(inputs))
         object.__setattr__(self, "_requires_x64", requires_x64)

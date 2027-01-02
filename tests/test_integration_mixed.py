@@ -30,6 +30,42 @@ MODEL = """
 """
 
 
+def test_logit_mixture_retains_rare_events_and_their_gradients() -> None:
+    with jax.enable_x64():
+        score = flatppl("""
+            x = elementof(reals)
+            mix = superpose(weighted(invlogit(x), Bernoulli(0.5)),
+                            weighted(invlogit(-x), Dirac(0)))
+            inputs = x
+            outputs = logdensityof(normalize(mix), 1)
+        """).compile(autodiff="source", dtype="float64")
+        actual = jax.jit(jax.value_and_grad(score))(-1000.0)
+        np.testing.assert_allclose(actual, [-1000.0 - np.log(2.0), 1.0], rtol=2e-13)
+
+
+def test_likely_zero_preserves_the_small_count_probability() -> None:
+    with jax.enable_x64():
+        score = flatppl("""
+            w = elementof(unitinterval)
+            x = elementof(reals)
+            counts = Binomial(5, invlogit(x))
+            mix = superpose(weighted(w, counts), weighted(1.0 - w, Dirac(0)))
+            inputs = (w, x)
+            outputs = logdensityof(normalize(mix), 0.0)
+        """).compile(autodiff="source", dtype="float64")
+        w, x = 0.6, -60.0
+        value, (dw, dx) = jax.jit(jax.value_and_grad(score, argnums=(0, 1)))(w, x)
+        # A nonzero count has probability 1 - (1 + exp(x))**(-5).
+        missing = -np.expm1(-5 * np.log1p(np.exp(x)))
+        mass = 1 - w * missing
+        expected = [
+            np.log1p(-w * missing),
+            -missing / mass,
+            -5 * w * (1 - missing) * np.exp(x) / ((1 + np.exp(x)) * mass),
+        ]
+        np.testing.assert_allclose([value, dw, dx], expected, rtol=2e-13)
+
+
 def test_coincident_atom_gradients_batch_at_zero_weights() -> None:
     function = flatppl("""
         p = external(unitinterval)

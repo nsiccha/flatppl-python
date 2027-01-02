@@ -74,7 +74,7 @@ def test_special_function_source_gradient_in_query(dtype: str, tol: float) -> No
         error, actual = jax.jit(checkify.checkify(query))(zero, one, one)
         error.throw()
         expected = [
-            np.pi * (np.i0(1.0) + np.i0(2.0)),
+            float(np.pi * (np.i0(1.0) + np.i0(2.0))),
             0.25 * np.log(0.25),
             -0.75 * np.log(0.75),
         ]
