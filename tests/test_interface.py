@@ -759,6 +759,38 @@ def test_source_link_derivatives_survive_finite_tail_rounding() -> None:
     np.testing.assert_allclose(grad, [-9.0, 5.0])
 
 
+def test_selected_softmax_rows_score_before_probability_rounding() -> None:
+    model = flatppl("""
+        x = elementof(cartpow(reals, 3))
+        p = softmax.([x, -x, 2 .* x])
+        inputs = x
+        outputs = logdensityof(Categorical.(p[[2, 1]]), [3, 2])
+    """)
+
+    def reference(x: jax.Array) -> jax.Array:
+        return jax.nn.log_softmax(-x)[2] + jax.nn.log_softmax(x)[1]
+
+    x = jnp.array([0.0, -120.0, -2.0], dtype=jnp.float32)
+    expected, gradient = jax.value_and_grad(reference)(x)
+    for score in (model.compile(), model.compile(autodiff="source")):
+        value, grad = jax.jit(jax.value_and_grad(score))(x)
+        np.testing.assert_allclose(value, expected, rtol=2e-6)
+        np.testing.assert_allclose(grad, gradient, rtol=2e-6)
+
+
+def test_supplied_probabilities_replace_a_singleton_softmax_batch() -> None:
+    score = flatppl("""
+        x = [0.0, -120.0, -2.0]
+        p = [softmax(x)]
+        inputs = (x, p)
+        outputs = logdensityof(Categorical0.(p), [1])
+    """).compile()
+    x = jnp.array([0.0, -120.0, -2.0], dtype=jnp.float32)
+    p = jnp.array([[0.1, 0.4, 0.5]], dtype=x.dtype)
+    np.testing.assert_allclose(score(x, p), jnp.log(p[0, 1]))
+    assert jnp.isnan(score(x, p.at[0, 0].set(-1.0)))
+
+
 def test_source_derivatives_at_continuous_extensions() -> None:
     f = flatppl("""
         x = elementof(reals)

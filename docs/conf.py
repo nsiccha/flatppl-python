@@ -42,6 +42,7 @@ nitpick_ignore = [("py:class", "Any"), ("py:class", "Literal")]
 # NumPy's inventory has no entries for the array alias and scalar types that
 # resolved annotations name.
 nitpick_ignore += [
+    ("py:class", "numpy._typing._array.NDArray"),
     ("py:class", "numpy._typing._array_like.NDArray"),
     ("py:class", "numpy.float64"),
     ("py:class", "numpy.bool"),

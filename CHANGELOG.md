@@ -180,6 +180,14 @@ tagged release.
   They functionalize the checks with `checkify` and raise a failed check
   after the call, instead of failing to stage.
 
+- Categorical log densities and gradients stay finite when a softmax
+  probability rounds to zero. Direct probability inputs keep their simplex
+  checks.
+
+- Source derivatives reuse the Cholesky factor of a multivariate Normal.
+  CPU queries share work across repeated fixed rows. GPU queries group
+  ordered scan steps and combine repeated gradient updates.
+
 - FlatPPL calls now require the diagonal offset, triangular solve flags,
   singular value tolerances, extrapolation mode and spline order where
   applicable. Use `diag(A, 0)` for the main diagonal and

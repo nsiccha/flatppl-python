@@ -78,6 +78,9 @@ class Context:
     def prepare_likelihood(
         self, module: Module, data_inputs: Sequence[str], *, pack_summaries: bool = True
     ) -> tuple[Module, Module, list[str]]: ...
+    def prepare_mergeable_likelihood(
+        self, module: Module, data_inputs: Sequence[str]
+    ) -> tuple[Module, Module, Module, list[str]]: ...
     def inspection_projection(
         self, module: Module, output: str, domain: str, fields: list[tuple[str, str]]
     ) -> Module: ...

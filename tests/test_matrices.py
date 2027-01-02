@@ -191,7 +191,8 @@ def cofactor_oracle(matrix: NDArray[np.float64]) -> NDArray[np.float64]:
                 for j in range(n)
             ]
             for i in range(n)
-        ]
+        ],
+        dtype=np.float64,
     )
 
 

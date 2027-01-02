@@ -109,9 +109,10 @@ def closed_gradient(mu: float, u: float) -> tuple[float, float]:
 
 
 for point, row in zip(points, reloaded, strict=True):
-    expected = closed_form(*point)
+    mu, u = map(float, point)
+    expected = closed_form(mu, u)
     assert abs(row[0] - expected) < 1e-5 * abs(expected)
-    np.testing.assert_allclose(row[1:], closed_gradient(*point), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(row[1:], closed_gradient(mu, u), rtol=1e-4, atol=1e-4)
 
 # %%
 # The artefact keeps the normalization

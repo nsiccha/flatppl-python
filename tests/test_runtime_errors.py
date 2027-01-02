@@ -159,6 +159,45 @@ def test_checked_transformed_density_keeps_its_jacobian():
         error.throw()
 
 
+def test_source_gradient_keeps_the_transformed_mixture_status():
+    query = flatppl("""
+        s = elementof(posreals)
+        m = normalize(superpose(Normal(0, s), Normal(0, 1)))
+        inputs = s
+        outputs = logdensityof(iid(m, 3), [0.0, 0.0, 0.0])
+    """)
+    score = query.compile_transformed(logdensity=True, autodiff="source").unconstrained
+    evaluate = jax.jit(jax.vmap(jax.value_and_grad(score)))
+    values, slopes = evaluate(jnp.array([0.0, -1000.0], dtype=jnp.float32))
+    # At s = 1 each observation has log-scale derivative -1/2.
+    # The log Jacobian adds one to the slope. A rejected chart has zero slope.
+    np.testing.assert_allclose(values, [-1.5 * np.log(2 * np.pi), -np.inf], rtol=2e-6)
+    np.testing.assert_allclose(slopes, [-0.5, 0.0], atol=2e-6)
+
+
+def test_source_gradient_keeps_parameter_checks_alongside_index_checks():
+    query = flatppl("""
+        a = elementof(reals)
+        k = external(integers)
+        s = exp(a)
+        m = normalize(superpose(Normal(0, s), Normal(0, 1)))
+        inputs = (a, k)
+        outputs = logdensityof(iid(m, 3), [0.0, 0.0, 0.0]) + get([1.0, 2.0], k)
+    """)
+    strict = query.compile(autodiff="source", checks="raise")
+    checked = jax.jit(checkify.checkify(jax.value_and_grad(strict)))
+    # The density sees the underflowed scale, even when the derivative
+    # simplifies the parameter check using the range of exp.
+    error, _ = checked(jnp.float32(-1000), jnp.int32(1))
+    with pytest.raises(
+        checkify.JaxRuntimeError, match="outside its declared value set"
+    ):
+        error.throw()
+    error, _ = checked(jnp.float32(0), jnp.int32(3))
+    with pytest.raises(checkify.JaxRuntimeError, match="index out of range"):
+        error.throw()
+
+
 def test_order_statistics_preserve_values_and_gradients_and_check_probability():
     function = flatppl("""
         xs = external(cartpow(reals, 3))

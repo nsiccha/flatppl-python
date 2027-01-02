@@ -128,7 +128,7 @@ def test_wiener_shared_effects_score_a_diffusion_irt_model(unconstrained: bool) 
     point = fitted.constrain(fitted.init) if unconstrained else fitted.init
     scores = model.formula.log_likelihood(point)
     assert scores.shape == (4,)
-    assert np.isfinite(scores).all()
+    assert jnp.isfinite(scores).all()
     assert all(np.isfinite(value).all() for value in fitted.grad(fitted.init).values())
 
 

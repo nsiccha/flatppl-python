@@ -53,6 +53,7 @@ class RuntimeStatus(TypedDict):
     index: int
     dtype: str
     shape: list[int]
+    codes: NotRequired[list[int]]
 
 
 class Export(TypedDict):
